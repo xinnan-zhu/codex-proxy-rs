@@ -88,6 +88,8 @@ API Key 编辑弹窗支持按实际上游模型选择继承、开启或关闭 Fa
 
 ## 预编译镜像
 
+后端 CI 完整执行测试并汇总失败项
+
 本机内存紧，不要在部署机上 `docker build`。GitHub Actions 在推送 `main` 或手动触发 `Publish image` 后，把运行时镜像推到 GHCR：
 
 ```text

@@ -443,6 +443,17 @@ impl ClientKeyService for DefaultClientKeyService {
     ) -> Result<ClientKeyMutation, AdminError> {
         crate::model::client_keys::validate_group_ids(&command.group_ids)
             .map_err(|_| AdminError::invalid("API Key 分组不合法"))?;
+        if command.validity.is_some_and(|range| !range.is_valid()) {
+            return Err(AdminError::invalid(
+                "请填写完整有效期，到期时间须晚于生效时间",
+            ));
+        }
+        for (provider, profile) in &command.request_profile_override_updates {
+            self.validate_profile(provider, profile.as_ref())?;
+        }
+        if let Some(sharing) = command.peer_sharing {
+            validate_peer_sharing(sharing, &command.group_ids)?;
+        }
         let mut command = command;
         let current = self.get(&command.id).await?;
         command.expected_fast_mode_reset = Some(current.fast_mode_reset.clone());
@@ -500,17 +511,6 @@ impl ClientKeyService for DefaultClientKeyService {
                     .arm(&command.group_ids, modes)
                     .await?,
             ));
-        }
-        if command.validity.is_some_and(|range| !range.is_valid()) {
-            return Err(AdminError::invalid(
-                "请填写完整有效期，到期时间须晚于生效时间",
-            ));
-        }
-        for (provider, profile) in &command.request_profile_override_updates {
-            self.validate_profile(provider, profile.as_ref())?;
-        }
-        if let Some(sharing) = command.peer_sharing {
-            validate_peer_sharing(sharing, &command.group_ids)?;
         }
         let id = command.id.clone();
         let (config_revision, record) = self
