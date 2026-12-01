@@ -30,6 +30,7 @@ use crate::health::HealthStatus;
 pub mod admin;
 pub mod auth;
 mod client_error;
+mod client_identity;
 pub mod data_plane;
 mod diagnostics;
 mod health;
