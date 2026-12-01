@@ -96,7 +96,6 @@ impl ResponsesWebSocketAdapter {
         Self { service }
     }
 
-    #[expect(clippy::too_many_arguments)]
     fn upgrade_with_client_context(
         &self,
         websocket: Upgrade,

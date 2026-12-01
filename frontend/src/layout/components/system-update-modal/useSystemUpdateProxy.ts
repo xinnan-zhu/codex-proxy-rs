@@ -2,7 +2,7 @@ import { computed, shallowRef } from 'vue'
 import { getSystemUpdateProxy, updateSystemUpdateProxy } from '@/api'
 import { useProxyCatalog } from '@/composables/useProxyCatalog'
 import { t } from '@/i18n'
-import { notification as ZNotification } from '@/utils/notification'
+import { notification as ZNotification } from '@/plugins/notification'
 import { errorMessage } from '@/utils/operation'
 
 const DIRECT = 'direct'

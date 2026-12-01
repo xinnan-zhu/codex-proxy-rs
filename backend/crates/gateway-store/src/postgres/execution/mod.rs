@@ -1263,8 +1263,6 @@ fn new_model_request_row(request: CoreNewModelRequest) -> NewModelRequest {
     let (routing_scope, routing_group_refs, routing_group_names_snapshot) =
         routing_snapshot_row(&request.routing);
     NewModelRequest {
-        codex_client: None,
-
         id: request.id.as_str().to_owned(),
         client_api_key_name_snapshot: request.client_api_key_name_snapshot,
         client_api_key_ref: request.client_api_key_ref.as_str().to_owned(),

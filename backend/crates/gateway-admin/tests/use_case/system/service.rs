@@ -21,7 +21,7 @@ use gateway_admin::{
 };
 use gateway_core::account::OutboundProxy;
 
-use super::proxies::TestProxies;
+use crate::use_case::proxies::TestProxies;
 
 #[derive(Default)]
 struct RecordingSystemOperations {
@@ -253,7 +253,7 @@ async fn system_failure_should_preserve_safe_message_source_and_redaction_marker
         ),
         ..RecordingSystemOperations::default()
     });
-    let services = super::super::AdminHarness::new()
+    let services = crate::use_case::AdminHarness::new()
         .system(operations)
         .build()
         .await;
@@ -273,7 +273,7 @@ async fn system_failure_should_preserve_safe_message_source_and_redaction_marker
 #[tokio::test]
 async fn system_update_should_normalize_blank_target_to_latest() {
     let operations = std::sync::Arc::new(RecordingSystemOperations::default());
-    let services = super::super::AdminHarness::new()
+    let services = crate::use_case::AdminHarness::new()
         .system(operations.clone())
         .build()
         .await;
@@ -290,7 +290,7 @@ async fn system_update_should_normalize_blank_target_to_latest() {
 async fn system_update_proxy_should_persist_and_route_release_checks() {
     let operations = Arc::new(RecordingSystemOperations::default());
     let settings = Arc::new(UpdateProxySettingsStore::default());
-    let services = super::AdminHarness::new()
+    let services = crate::use_case::AdminHarness::new()
         .system(operations.clone())
         .settings(settings.clone())
         .proxies(Arc::new(TestProxies {
@@ -370,7 +370,7 @@ async fn system_update_disabled_proxy_uses_direct_and_rejects_new_selection() {
     *settings.proxy_id.lock().expect("proxy id") = Some("proxy_disabled".to_owned());
     let mut record = update_proxy_record("proxy_disabled", "socks5h://127.0.0.1:1080");
     record.enabled = false;
-    let services = super::AdminHarness::new()
+    let services = crate::use_case::AdminHarness::new()
         .system(operations.clone())
         .settings(settings.clone())
         .proxies(Arc::new(TestProxies {
@@ -423,7 +423,7 @@ async fn system_update_disabled_proxy_uses_direct_and_rejects_new_selection() {
 #[tokio::test]
 async fn system_update_should_forward_the_confirmed_channel() {
     let operations = std::sync::Arc::new(RecordingSystemOperations::default());
-    let services = super::super::AdminHarness::new()
+    let services = crate::use_case::AdminHarness::new()
         .system(operations.clone())
         .build()
         .await;
