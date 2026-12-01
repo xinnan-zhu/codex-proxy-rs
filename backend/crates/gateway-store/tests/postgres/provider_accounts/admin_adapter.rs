@@ -840,6 +840,7 @@ async fn platform_icon_is_owned_by_account_and_survives_credential_changes() {
     for (index, settings) in [
         None,
         Some(AccountImportSettings {
+            codex_only: None,
             platform_icon: None,
             name: None,
             notes: None,
