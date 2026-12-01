@@ -62,10 +62,7 @@ async fn xai_quota_catalog_worker_refreshes_normal_accounts_and_throttles_failed
                 ))
                 .await
                 .expect_err("quota/catalog credential read fails");
-            assert_eq!(
-                error.as_safe_str(),
-                "xAI quota or catalog synchronization failed"
-            );
+            assert_eq!(error.as_safe_str(), "额度或模型目录同步失败");
             // 第一轮额度和目录各读取一次，紧接着的第二轮只允许目录读取
             assert_eq!(store.credential_reads(), expected_reads, "{state:?}");
         }

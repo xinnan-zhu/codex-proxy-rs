@@ -580,10 +580,17 @@ async fn diagnostics_should_group_same_email_accounts_by_stable_ref() {
             .collect::<Vec<_>>(),
         vec!["acct_snap_a", "acct_snap_b"]
     );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Alpha", "Beta"]
+    );
     assert!(
         diagnostics
             .iter()
-            .all(|item| item.name == "same@example.invalid")
+            .all(|item| item.account_email.as_deref() == Some("same@example.invalid"))
     );
     assert!(diagnostics.iter().all(|item| item.request_count == 1));
 

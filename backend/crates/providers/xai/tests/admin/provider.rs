@@ -190,8 +190,8 @@ async fn xai_quota_catalog_worker_retains_both_failure_stages_and_finishes_the_b
             cause.contains("catalog error: Grok provider account store is unavailable"),
             "{cause}"
         );
-        // 正常与耗尽账号都周期刷新，批次中的损坏凭据应保留相同失败事实
-        assert!(cause.contains("quota failures=2"), "{cause}");
+        // 正常与耗尽账号都刷新启用账号，禁用账号不参与额度刷新
+        assert!(cause.contains("quota failures=1"), "{cause}");
         assert!(
             cause.contains("first quota error: xAI quota credential or billing data is invalid"),
             "{cause}"
