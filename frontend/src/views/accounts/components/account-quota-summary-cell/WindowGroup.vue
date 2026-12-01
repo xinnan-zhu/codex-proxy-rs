@@ -3,8 +3,8 @@ import type { AccountQuotaWindow } from '@/api'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AccountQuotaCycleProgress from '@/components/account/account-usage-window/CycleProgress.vue'
-import { quotaWindowCycleProgress, quotaWindowLabel, quotaWindowPresentation } from '@/components/account/account-usage-window/presenter'
+import AccountQuotaCycleProgress from '@/components/account-usage-window/CycleProgress.vue'
+import { quotaWindowCycleProgress, quotaWindowLabel, quotaWindowPresentation } from '@/components/account-usage-window/presenter'
 import { useUiClock } from '@/composables/useUiClock'
 
 const props = withDefaults(defineProps<{
@@ -80,7 +80,7 @@ const trackGridStyle = computed(() => ({
           aria-valuemin="0"
           aria-valuemax="100"
           :aria-valuenow="item.stale ? undefined : item.usedPercent ?? undefined"
-          :aria-valuetext="item.stale ? t('accounts.upstream.stale') : item.usedPercentDisplay"
+          :aria-valuetext="item.usedPercentDisplay"
         >
           <div
             class="h-full rounded-full transition-[width,background-color] duration-200 motion-reduce:transition-none"

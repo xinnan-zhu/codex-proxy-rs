@@ -8,6 +8,7 @@ mod model_fast_modes;
 pub use fast_mode::FastMode;
 pub use model_fast_modes::{InvalidModelFastModes, ModelFastModes};
 mod location;
+pub(crate) use location::validate_country;
 pub use location::{InvalidRequestLocation, RequestLocation};
 mod model;
 mod model_access;

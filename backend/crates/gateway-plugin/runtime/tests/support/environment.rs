@@ -160,6 +160,7 @@ impl Environment {
                 NewClientKey {
                     fast_mode_reset: None,
                     model_fast_modes: Default::default(),
+                    validity: Default::default(),
                     peer_sharing: Default::default(),
                     request_profile_overrides: BTreeMap::new(),
                     id: ClientApiKeyId::new(id).unwrap(),
@@ -190,6 +191,8 @@ impl Environment {
             .create_account_group(
                 NewAccountGroup {
                     allow_image_generation: true,
+                    allow_subagents: true,
+                    model_access: Default::default(),
                     fast_mode: FastMode::Default,
                     id: id.clone(),
                     name: format!("fixture {}", id.as_str()),
@@ -940,13 +943,24 @@ impl PluginDistribution for UnusedAdminRuntime {
 
 #[async_trait]
 impl PricingSource for UnusedAdminRuntime {
-    async fn fetch(&self) -> Result<PricingSyncPreview, AdminError> {
+    async fn fetch(
+        &self,
+        _: &gateway_admin::ports::pricing::PricingSourceScope,
+    ) -> Result<PricingSyncPreview, AdminError> {
         Err(AdminError::unavailable("unused pricing source"))
     }
 }
 
 #[async_trait]
 impl ProxyProbe for UnusedAdminRuntime {
+    async fn test_target(
+        &self,
+        _: &gateway_core::account::OutboundProxy,
+        _: &str,
+    ) -> gateway_admin::model::proxies::TargetProbeResult {
+        unreachable!()
+    }
+
     async fn test(
         &self,
         _: gateway_admin::ports::proxy::ProbeRoute<'_>,

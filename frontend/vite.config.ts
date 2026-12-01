@@ -5,6 +5,8 @@ import VueI18n from '@intlify/unplugin-vue-i18n/vite'
 import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import { defineConfig, loadEnv } from 'vite'
+import { consoleBanner } from './build/console-banner.ts'
+import { platformIcons } from './build/platform-icons.ts'
 import { pluginBridge } from './build/plugin-bridge.ts'
 
 export default defineConfig(({ mode }) => {
@@ -23,7 +25,9 @@ export default defineConfig(({ mode }) => {
       CodexProxyUI({
         source: sourceUi ? uiRoot : undefined,
       }),
+      platformIcons(),
       pluginBridge(),
+      consoleBanner(),
     ],
     resolve: {
       alias: {

@@ -1,6 +1,6 @@
 //! 账号出站代理管理的 HTTP 请求校验、路由与展示投影
 
-use crate::auth::SessionState;
+use crate::SessionState;
 
 use axum::{
     Router,
@@ -13,15 +13,30 @@ use gateway_admin::model::{
     AdminError as ServiceError, PageSize, Revision,
     proxies::{
         NewProxy, ProxyAccountListQuery, ProxyBatchResult, ProxyListQuery, ProxyMutation,
-        ProxyRecord, ProxyTestResult, TestProxy, UpdateProxy,
+        ProxyRecord, ProxyTestResult, ProxyTestTargets, TestProxy, UpdateProxy,
     },
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
     AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse, PageMeta,
-    accounts::{AccountGroupRefView, AccountProxyUpdate},
+    accounts::AccountGroupRefView,
 };
+
+#[derive(Debug)]
+struct ProxyUrl(Option<gateway_core::account::OutboundProxy>);
+
+impl<'de> Deserialize<'de> for ProxyUrl {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        if value.is_empty() {
+            return Ok(Self(None));
+        }
+        gateway_core::account::OutboundProxy::parse(&value)
+            .map(|proxy| Self(Some(proxy)))
+            .map_err(serde::de::Error::custom)
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -56,7 +71,7 @@ struct CreateRequest {
     auto_location: bool,
     location: Option<gateway_core::account::RequestLocation>,
     name: String,
-    proxy_url: AccountProxyUpdate,
+    proxy_url: ProxyUrl,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,7 +85,7 @@ struct UpdateRequest {
     id: String,
     revision: u64,
     name: String,
-    proxy_url: Option<AccountProxyUpdate>,
+    proxy_url: Option<ProxyUrl>,
 }
 
 fn deserialize_location_update<'de, D>(
@@ -105,7 +120,7 @@ struct ProbeRequest {
     use_deployment_proxy: bool,
     #[serde(default)]
     detect_location: bool,
-    proxy_url: AccountProxyUpdate,
+    proxy_url: ProxyUrl,
 }
 
 #[derive(Serialize)]
@@ -137,6 +152,7 @@ impl From<ProxyTestResult> for ProxyTestView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyAccountView {
+    platform_icon: Option<String>,
     upstream: Option<super::accounts::AccountUpstreamInfoView>,
     id: String,
     name: String,
@@ -245,6 +261,11 @@ where
         .route("/api/admin/proxies/delete", post(delete::<S>))
         .route("/api/admin/proxies/test", post(test::<S>))
         .route("/api/admin/proxies/probe", post(probe::<S>))
+        .route(
+            "/api/admin/proxies/targets",
+            get(test_targets::<S>).post(replace_test_targets::<S>),
+        )
+        .route("/api/admin/proxies/targets/test", post(test_target::<S>))
 }
 
 fn revision(value: u64) -> Result<Revision, AdminError> {
@@ -325,6 +346,7 @@ where
                 .items
                 .into_iter()
                 .map(|account| ProxyAccountView {
+                    platform_icon: account.platform_icon,
                     upstream: account.upstream.map(|info| {
                         super::accounts::upstream_info_view(
                             info,
@@ -528,6 +550,75 @@ where
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(serde_json::json!({"configRevision": result.get()})),
+    ))
+}
+
+async fn test_targets<S>(
+    _: AdminAuth,
+    State(state): State<S>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let targets = state
+        .admin_services()
+        .proxies()
+        .test_targets()
+        .await
+        .map_err(map_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(targets),
+    ))
+}
+
+async fn replace_test_targets<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(settings): AdminJson<ProxyTestTargets>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let targets = state
+        .admin_services()
+        .proxies()
+        .replace_test_targets(settings, &auth.context().mutation_context())
+        .await
+        .map_err(map_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(targets),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TargetTestRequest {
+    proxy_id: String,
+    target_name: String,
+    revision: Revision,
+}
+
+async fn test_target<S>(
+    _: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<TargetTestRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let (proxy_name, result) = state
+        .admin_services()
+        .proxies()
+        .test_target(&request.proxy_id, &request.target_name, request.revision)
+        .await
+        .map_err(map_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(serde_json::json!({
+            "proxyName": proxy_name, "result": result,
+        })),
     ))
 }
 

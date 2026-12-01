@@ -65,7 +65,8 @@ fn automatic_restore_preserves_disabled_and_frozen_attempt_policy() {
         time::{Duration, SystemTime},
     };
     let rules: ModelFastModes =
-        serde_json::from_value(json!({"openai":{"a":"enabled","b":"disabled"}})).unwrap();
+        serde_json::from_value(json!({"openai":{"a":"enabled","b":"disabled","c":"ultrafast"}}))
+            .unwrap();
     let provider = ProviderKind::new("openai").unwrap();
     let deadline = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
     let scope = FrozenAccountScope::new(
@@ -98,6 +99,19 @@ fn automatic_restore_preserves_disabled_and_frozen_attempt_policy() {
         after
             .model_fast_modes()
             .resolve(&provider, "b", FastMode::Enabled),
+        FastMode::Disabled
+    );
+    assert_eq!(rules.enabled_models(&provider), vec!["a", "c"]);
+    assert_eq!(
+        prior
+            .model_fast_modes()
+            .resolve(&provider, "c", FastMode::Disabled),
+        FastMode::Ultrafast
+    );
+    assert_eq!(
+        after
+            .model_fast_modes()
+            .resolve(&provider, "c", FastMode::Disabled),
         FastMode::Disabled
     );
     assert_eq!(

@@ -276,6 +276,7 @@ pub(crate) fn usage_list_record_view(
         account_id: record.provider_account_ref,
         account_email: record.provider_account_email,
         account_name: record.provider_account_name,
+        platform_icon: record.platform_icon,
         account_notes: record.provider_account_notes,
         account_plan_type: record.provider_account_plan_type,
         account_plan_type_display: record.provider_account_plan_type_display,
@@ -927,25 +928,9 @@ pub(crate) fn dashboard_view(
             .filter(|window| window.used_percent.is_none())
             .and_then(|window| window.local_usage.as_ref())
             .map(|usage| usage.request_count);
-        let (metric, metric_value_raw, metric_label, metric_value) = match local_requests {
-            Some(count) => (
-                DashboardAccountMetric::Requests,
-                Some(count),
-                "次数".to_owned(),
-                if count > 0 {
-                    format_compact_number(count)
-                } else {
-                    "—".to_owned()
-                },
-            ),
-            None => (
-                DashboardAccountMetric::Tokens,
-                credential.total_tokens,
-                "今日 Token".to_owned(),
-                credential
-                    .total_tokens
-                    .map_or_else(|| "—".to_owned(), format_compact_number),
-            ),
+        let (metric, metric_value_raw) = match local_requests {
+            Some(count) => (DashboardAccountMetric::Requests, Some(count)),
+            None => (DashboardAccountMetric::Tokens, credential.total_tokens),
         };
         account_usage_views.push(DashboardAccountUsageView {
             upstream: credential.upstream.map(|info| {
@@ -958,6 +943,7 @@ pub(crate) fn dashboard_view(
                 .email
                 .clone()
                 .unwrap_or_else(|| credential.name.clone()),
+            platform_icon: credential.platform_icon,
             notes: credential.notes,
             plan_type: credential.plan_type.clone(),
             plan_type_display: credential
@@ -980,13 +966,10 @@ pub(crate) fn dashboard_view(
                 .map(|window| crate::admin::accounts::quota_window_view(window, time)),
             metric,
             metric_value_raw,
-            metric_label,
-            metric_value,
             last_used_at: credential.last_used_at,
             last_used_relative: credential
                 .last_used_at
                 .map(|value| time.relative_view(value, range.end)),
-            last_used: time.relative_optional(credential.last_used_at, range.end),
         });
     }
     let unavailable_accounts = provider_accounts
@@ -1376,13 +1359,16 @@ pub(crate) fn diagnostics_view(
             .items
             .into_iter()
             .map(|item| DiagnosticItemView {
-                key: item.key,
+                providers: item.providers,
+                platform_icon: item.platform_icon,
+                account_email: item.account_email,
                 authentication_kind: item.account_authentication_kind,
-                name: if item.name == "__none__" {
+                name: if item.key == "__none__" {
                     "未知".to_owned()
                 } else {
                     item.name
                 },
+                key: item.key,
                 request_count: item.request_count,
                 account_plan_type: item.account_plan_type,
                 account_plan_type_display: item.account_plan_type_display,
@@ -1417,7 +1403,14 @@ pub(crate) fn map_wire_error(error: WireValidationError) -> AdminError {
         "dimension" => "诊断维度不合法",
         "id" => "用量记录 ID 不能为空",
         "cursor" => "观测数据游标不合法",
-        _ => "观测查询参数不合法",
+        "currentPage" => "页码须大于 0",
+        "pageSize" => {
+            return AdminError::bad_request(format!("每页数量须为 1 至 {}", DomainPageSize::MAX));
+        }
+        "status" => "请求状态须为 success、error 或 all",
+        "errorOrigin" => "错误来源须为 proxy、upstream、connection 或 unknown",
+        "errorOriginStatus" => "仅错误请求支持按错误来源筛选",
+        field => return AdminError::bad_request(format!("{field} 字段不合法")),
     };
     AdminError::bad_request(message)
 }

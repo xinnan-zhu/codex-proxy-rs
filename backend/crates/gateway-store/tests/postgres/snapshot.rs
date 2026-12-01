@@ -12,6 +12,7 @@ fn client_key_snapshot_debug_redacts_plaintext_key() {
     let policy = ClientApiKeySnapshot {
         model_fast_reset_at: None,
         model_fast_modes: Default::default(),
+        validity: Default::default(),
         peer_sharing: Default::default(),
         name_snapshot: None,
         request_profiles: Default::default(),

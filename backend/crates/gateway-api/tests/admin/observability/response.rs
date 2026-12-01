@@ -754,10 +754,13 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
             total_request_count: 4,
             items: vec![DiagnosticObservation {
                 key: "acct_diag".to_owned(),
-                account_provider_kind: Some("openai".to_owned()),
+                providers: vec!["openai".to_owned()],
+                platform_icon: Some("Adobe".to_owned()),
                 account_authentication_kind: authentication_kind.map(str::to_owned),
                 account_plan_type: plan_type.map(str::to_owned),
-                name: "diag@example.invalid".to_owned(),
+                account_plan_type_display: None,
+                account_email: Some("diag@example.invalid".to_owned()),
+                name: "__none__".to_owned(),
                 request_count: 2,
                 success_count: 2,
                 failure_count: 0,
@@ -796,6 +799,8 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
             value["data"]["items"][0]["accountUpstreamPeer"],
             json!(peer.map(|(d, o)| d && o))
         );
+        assert_eq!(value["data"]["items"][0]["providers"], json!(["openai"]));
+        assert_eq!(value["data"]["items"][0]["platformIcon"], "Adobe");
         assert_eq!(value["data"]["items"][0]["requestShare"], 0.5);
         assert_eq!(value["data"]["items"][0]["retryCount"], 3);
         assert_eq!(value["data"]["items"][0]["retryRate"], 0.5);
@@ -815,11 +820,13 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
             (
                 &value["data"]["items"][0]["key"],
                 &value["data"]["items"][0]["name"],
+                &value["data"]["items"][0]["accountEmail"],
                 &value["data"]["items"][0]["latencyP95Ms"],
                 &value["data"]["dimension"],
             ),
             (
                 &serde_json::json!("acct_diag"),
+                &serde_json::json!("__none__"),
                 &serde_json::json!("diag@example.invalid"),
                 &serde_json::json!(3800),
                 &serde_json::json!("account"),
@@ -1044,6 +1051,7 @@ async fn usage_route_projects_request_facts_and_billing() {
         .lock()
         .expect("usage records")
         .push(UsageListRecord {
+            platform_icon: None,
             provider_account_upstream_peer: None,
             has_upstream_error: false,
             error_code: None,
@@ -1158,6 +1166,12 @@ async fn usage_route_projects_request_facts_and_billing() {
         closed.error_message =
             Some("OpenAI WebSocket closed before a terminal response".to_owned());
         records.push(closed);
+        let mut agy = records[0].clone();
+        agy.id = "request_antigravity".to_owned();
+        agy.provider_kind = Some("antigravity".to_owned());
+        agy.provider_account_plan_type = Some("g1-pro-tier".to_owned());
+        agy.provider_account_plan_type_display = Some("Pro subscription".to_owned());
+        records.push(agy);
     }
     let response = observability::router::<AdminTestState>()
         .with_state(fixture.state())
@@ -1177,6 +1191,11 @@ async fn usage_route_projects_request_facts_and_billing() {
         .expect("usage response body");
     let value: serde_json::Value = serde_json::from_slice(&body).expect("usage response JSON");
 
+    assert_eq!(value["data"]["items"][5]["accountPlanType"], "g1-pro-tier");
+    assert_eq!(
+        value["data"]["items"][5]["accountPlanTypeDisplay"],
+        "Pro subscription"
+    );
     assert!(value["data"]["items"][0]["errorCode"].is_null());
     assert!(value["data"]["items"][0]["errorMessage"].is_null());
     assert_eq!(value["data"]["items"][3]["errorCode"], "server_error");
@@ -1313,6 +1332,7 @@ async fn usage_route_projects_request_facts_and_billing() {
         "$0.007"
     );
 
+    let value_before_peer_refresh = value["data"]["items"].as_array().unwrap();
     // 互联标识随当前摘要变化，重复请求共享同一账号，既有请求快照保持原值
     for peer in [
         Some((true, true)),
@@ -1342,7 +1362,15 @@ async fn usage_route_projects_request_facts_and_billing() {
                 json!(peer.map(|(d, o)| d && o))
             );
             assert_eq!(item["accountName"], "Snapshot Alpha");
-            assert_eq!(item["accountPlanType"], "supergrok_plus");
+            let old = value_before_peer_refresh
+                .iter()
+                .find(|old| old["id"] == item["id"])
+                .unwrap();
+            assert_eq!(item["accountPlanType"], old["accountPlanType"]);
+            assert_eq!(
+                item["accountPlanTypeDisplay"],
+                old["accountPlanTypeDisplay"]
+            );
         }
     }
 }
@@ -1800,6 +1828,8 @@ async fn observability_queries_reject_group_filters_and_analytics_search() {
             "routingGroupRefs=group-a",
         ),
         ("/api/admin/usage/records/summary", "search=request-prefix"),
+        ("/api/admin/usage/records/summary", "errorOrigin=proxy"),
+        ("/api/admin/usage/insights/overview", "errorOrigin=proxy"),
         (
             "/api/admin/usage/insights/overview",
             "search=request-prefix",
@@ -1894,27 +1924,50 @@ pub(super) fn ops_error_record() -> gateway_admin::model::observability::OpsErro
 }
 
 #[tokio::test]
-async fn usage_status_query_accepts_three_modes_and_rejects_unknown_values() {
+async fn usage_record_query_accepts_error_sources_only_for_error_status() {
     use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
+    use gateway_admin::model::observability::{UsageErrorOrigin, UsageRecordStatus};
     use gateway_api::admin::observability;
     use tower::ServiceExt as _;
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    for (status, expected) in [
-        ("success", StatusCode::OK),
-        ("error", StatusCode::OK),
-        ("all", StatusCode::OK),
-        ("failed", StatusCode::BAD_REQUEST),
+    for (query, expected) in [
+        ("", Some(UsageRecordStatus::Success)),
+        ("status=success", Some(UsageRecordStatus::Success)),
+        ("status=error", Some(UsageRecordStatus::Error(None))),
+        ("status=all", Some(UsageRecordStatus::All)),
+        (
+            "status=error&errorOrigin=proxy",
+            Some(UsageRecordStatus::Error(Some(UsageErrorOrigin::Proxy))),
+        ),
+        (
+            "status=error&errorOrigin=upstream",
+            Some(UsageRecordStatus::Error(Some(UsageErrorOrigin::Upstream))),
+        ),
+        (
+            "status=error&errorOrigin=connection",
+            Some(UsageRecordStatus::Error(Some(UsageErrorOrigin::Connection))),
+        ),
+        (
+            "status=error&errorOrigin=unknown",
+            Some(UsageRecordStatus::Error(Some(UsageErrorOrigin::Unknown))),
+        ),
+        ("status=failed", None),
+        ("errorOrigin=proxy", None),
+        ("status=success&errorOrigin=proxy", None),
+        ("status=all&errorOrigin=unknown", None),
+        ("status=error&errorOrigin=other", None),
+        ("status=error&errorOrigin=", None),
     ] {
         let response = observability::router::<AdminTestState>()
             .with_state(fixture.state())
             .oneshot(
                 Request::builder()
-                    .uri(format!("/api/admin/usage/records?status={status}"))
+                    .uri(format!("/api/admin/usage/records?{query}"))
                     .header(header::COOKIE, "cpr_session=valid-session")
                     .header("x-request-id", "usage_status_fixture")
                     .body(Body::empty())
@@ -1926,17 +1979,15 @@ async fn usage_status_query_accepts_three_modes_and_rejects_unknown_values() {
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert_eq!(
             actual,
-            expected,
-            "{status}: {}",
+            if expected.is_some() {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            "{query}: {}",
             String::from_utf8_lossy(&body)
         );
-        if expected == StatusCode::OK {
-            use gateway_admin::model::observability::UsageRecordStatus;
-            let status_value = match status {
-                "success" => UsageRecordStatus::Success,
-                "error" => UsageRecordStatus::Error,
-                _ => UsageRecordStatus::All,
-            };
+        if let Some(status_value) = expected {
             assert_eq!(
                 fixture
                     .observations
@@ -1992,6 +2043,7 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
         .map(|(index, (requests, tokens, last_used_at))| {
             let account_id = format!("acct_metric_{index}");
             DashboardAccountUsage {
+                platform_icon: None,
                 upstream: None,
                 account_id: account_id.clone(),
                 provider_kind: "openai".to_owned(),
@@ -2090,16 +2142,15 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
         assert_eq!(status, StatusCode::OK, "{kind}: {value}");
         let accounts = value["data"]["accountUsage"].as_array().unwrap();
         assert_eq!(accounts.len(), 5);
-        for (account, (metric, raw, display, last_used_at)) in accounts.iter().zip([
-            ("tokens", Some(2_000), "2K", Some(now)),
-            ("tokens", Some(0), "0", None),
-            ("tokens", None, "—", None),
-            ("requests", Some(9), "9", Some(now)),
-            ("requests", Some(0), "—", None),
+        for (account, (metric, raw, last_used_at)) in accounts.iter().zip([
+            ("tokens", Some(2_000), Some(now)),
+            ("tokens", Some(0), None),
+            ("tokens", None, None),
+            ("requests", Some(9), Some(now)),
+            ("requests", Some(0), None),
         ]) {
             assert_eq!(account["metric"], metric);
             assert_eq!(account["metricValueRaw"], json!(raw));
-            assert_eq!(account["metricValue"], display);
             assert_eq!(account["lastUsedAt"], json!(last_used_at));
         }
         let summary = value["data"]["trend"]["summary"].as_array().unwrap();
@@ -2133,50 +2184,42 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
         ("Asia/Kathmandu", "2026-06-15 05:45:01"),
         ("America/New_York", "2026-06-14 20:00:01"),
     ] {
-        for (elapsed_ms, expected, legacy) in [
-            (None, json!(null), "—"),
+        for (elapsed_ms, expected) in [
+            (None, json!(null)),
             (
                 Some(-1_000),
                 json!({ "kind": "absolute", "value": future_display }),
-                future_display,
             ),
-            (Some(-1), json!({ "kind": "just_now" }), "刚刚"),
-            (Some(0), json!({ "kind": "just_now" }), "刚刚"),
-            (Some(59_999), json!({ "kind": "just_now" }), "刚刚"),
+            (Some(-1), json!({ "kind": "just_now" })),
+            (Some(0), json!({ "kind": "just_now" })),
+            (Some(59_999), json!({ "kind": "just_now" })),
             (
                 Some(60_000),
                 json!({ "kind": "elapsed", "value": 1, "unit": "minute" }),
-                "1 分钟前",
             ),
             (
                 Some(119_999),
                 json!({ "kind": "elapsed", "value": 1, "unit": "minute" }),
-                "1 分钟前",
             ),
             (
                 Some(3_599_999),
                 json!({ "kind": "elapsed", "value": 59, "unit": "minute" }),
-                "59 分钟前",
             ),
             (
                 Some(3_600_000),
                 json!({ "kind": "elapsed", "value": 1, "unit": "hour" }),
-                "1 小时前",
             ),
             (
                 Some(86_399_999),
                 json!({ "kind": "elapsed", "value": 23, "unit": "hour" }),
-                "23 小时前",
             ),
             (
                 Some(86_400_000),
                 json!({ "kind": "elapsed", "value": 1, "unit": "day" }),
-                "1 天前",
             ),
             (
                 Some(34_560_000_000),
                 json!({ "kind": "elapsed", "value": 400, "unit": "day" }),
-                "400 天前",
             ),
         ] {
             // 每个边界使用独立缓存，避免相同锚点复用上一轮观测数据
@@ -2192,6 +2235,7 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
                 provider_accounts: Default::default(),
                 trend: Vec::new(),
                 account_usage: vec![DashboardAccountUsage {
+                    platform_icon: None,
                     upstream: None,
                     account_id: "acct_relative_time".to_owned(),
                     provider_kind: "openai".to_owned(),
@@ -2248,7 +2292,6 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
                 account["lastUsedRelative"], expected,
                 "{zone}: {elapsed_ms:?}"
             );
-            assert_eq!(account["lastUsed"], legacy, "{zone}: {elapsed_ms:?}");
             assert_eq!(account["lastUsedAt"], json!(last_used_at));
         }
     }

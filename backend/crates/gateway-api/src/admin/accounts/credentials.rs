@@ -2,6 +2,25 @@
 
 use super::*;
 
+pub(super) async fn validate_platform_icons(
+    state: &impl crate::SessionState,
+    names: &[&str],
+) -> Result<(), AdminError> {
+    if names.iter().any(|name| !name.is_empty()) {
+        let catalog = state
+            .platform_icon_names()
+            .await
+            .map_err(|_| AdminError::service_unavailable())?;
+        if names
+            .iter()
+            .any(|&name| !name.is_empty() && !catalog.contains(name))
+        {
+            return Err(map_wire_error(WireValidationError::new("platformIcon")));
+        }
+    }
+    Ok(())
+}
+
 fn validate_account_notes(notes: Option<&str>) -> Result<(), WireValidationError> {
     if notes.is_some_and(|notes| {
         notes.chars().count() > 500
@@ -22,6 +41,8 @@ fn parse_provider(value: &str) -> Result<ProviderKind, WireValidationError> {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountImportSettingsRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform_icon: Option<String>,
     pub name: Option<String>,
     pub notes: Option<String>,
     /// 缺省不携带；提供时把本次导入账号的 Codex 客户端限制统一设为该值。
@@ -55,6 +76,7 @@ impl AccountImportSettingsRequest {
                 .name
                 .map(|name| name.trim().to_owned())
                 .filter(|name| !name.is_empty()),
+            platform_icon: self.platform_icon,
             notes: self.notes,
             codex_only: self.codex_only,
             enabled: self.enabled,
@@ -122,7 +144,6 @@ pub struct StartAccountAuthorizationRequest {
     pub provider: String,
     pub name: String,
     pub account_id: Option<String>,
-    pub outbound_proxy_url: Option<super::wire::AccountProxyUpdate>,
 }
 
 impl StartAccountAuthorizationRequest {
@@ -152,10 +173,7 @@ impl StartAccountAuthorizationRequest {
                 context,
                 name: self.name.trim().to_owned(),
                 reauthorization,
-                outbound_proxy: super::wire::proxy_selection(
-                    self.outbound_proxy_id,
-                    self.outbound_proxy_url,
-                )?,
+                outbound_proxy: super::wire::proxy_selection(self.outbound_proxy_id)?,
             },
         ))
     }
@@ -221,9 +239,9 @@ fn validate_authorization_flow(
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateAccountRequest {
+    pub platform_icon: Option<String>,
     pub connection: Option<AccountConnectionUpdateRequest>,
     pub outbound_proxy_id: Option<String>,
-    pub outbound_proxy_url: Option<super::wire::AccountProxyUpdate>,
     pub account_id: String,
     pub name: Option<String>,
     pub notes: Option<String>,
@@ -262,12 +280,10 @@ impl UpdateAccountRequest {
             .connection
             .map(AccountConnectionUpdateRequest::into_document);
         let settings = UpdateAccount {
-            outbound_proxy: super::wire::proxy_selection(
-                self.outbound_proxy_id,
-                self.outbound_proxy_url,
-            )?,
+            outbound_proxy: super::wire::proxy_selection(self.outbound_proxy_id)?,
             account_id: self.account_id,
             name: self.name.map(|name| name.trim().to_owned()),
+            platform_icon: self.platform_icon,
             notes: self.notes,
             codex_only: self.codex_only,
             enabled: self.enabled,

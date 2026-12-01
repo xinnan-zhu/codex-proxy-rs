@@ -4,8 +4,7 @@ import type { AccountQuotaWindow } from '@/api'
 import { computed } from 'vue'
 
 import { useI18n } from 'vue-i18n'
-import AccountRequestTimeline from '@/components/account/account-usage-window/AccountRequestTimeline.vue'
-import AccountQuotaCycleProgress from '@/components/account/account-usage-window/CycleProgress.vue'
+import AccountQuotaCycleProgress from '@/components/account-usage-window/CycleProgress.vue'
 import {
   quotaWindowCost,
   quotaWindowCycleProgress,
@@ -13,7 +12,8 @@ import {
   quotaWindowLabel,
   quotaWindowPresentation,
   resolveAccountUsageWindowPresentation,
-} from '@/components/account/account-usage-window/presenter'
+} from '@/components/account-usage-window/presenter'
+import AccountRequestTimeline from '@/components/AccountRequestTimeline.vue'
 import { useUiClock } from '@/composables/useUiClock'
 
 const props = defineProps<{
@@ -61,7 +61,6 @@ const items = computed(() => props.windows.map((window) => {
     <h4
       v-if="grouped && label && windows[0]?.limitId !== 'codex'"
       class="m-0 truncate text-z-xs leading-4 font-heavy text-z-text-secondary"
-      :title="label"
     >
       {{ label }}
     </h4>
@@ -78,7 +77,6 @@ const items = computed(() => props.windows.map((window) => {
             </span>
             <strong
               class="shrink-0 font-mono font-heavy tabular-nums text-z-text"
-              :title="t('accounts.quota.requestsInThisWindow', { requestDisplay: item.requestDisplay })"
             >
               {{ t('accounts.quota.requestCount', { requestDisplay: item.requestDisplay }) }}
             </strong>
@@ -94,7 +92,6 @@ const items = computed(() => props.windows.map((window) => {
             <span class="shrink-0 font-emphasis">{{ t('accounts.quota.statisticalRange') }}</span>
             <span
               class="min-w-0 truncate font-mono font-emphasis tabular-nums"
-              :title="t('accounts.quota.rolling', { duration: item.durationDisplay })"
             >
               {{ t('accounts.quota.rolling', { duration: item.durationDisplay }) }}
             </span>
@@ -102,7 +99,7 @@ const items = computed(() => props.windows.map((window) => {
         </template>
         <template v-else>
           <div class="flex min-w-0 items-baseline justify-between gap-2 text-z-xs leading-3.5">
-            <span class="min-w-0 truncate font-bold text-z-text-quaternary" :title="item.observationDisplay || undefined">
+            <span class="min-w-0 truncate font-bold text-z-text-quaternary">
               {{ item.label }}
             </span>
             <span class="flex shrink-0 items-baseline gap-1.5 font-mono font-heavy tabular-nums">
@@ -115,14 +112,12 @@ const items = computed(() => props.windows.map((window) => {
               <strong
                 v-if="item.localUsageDisplay"
                 class="text-z-text-quaternary"
-                :title="t('accounts.quota.usageInThisWindow', { localUsageDisplay: item.localUsageDisplay })"
               >
                 {{ item.localUsageDisplay }}
               </strong>
               <strong
                 v-if="!item.amountUsedDisplay || item.usedPercent !== null"
                 :class="item.percentTextClass"
-                :title="item.usedPercent === null ? undefined : t('accounts.quota.quotaUsed', { rate: item.quotaValueDisplay })"
               >
                 {{ item.quotaValueDisplay }}
               </strong>
@@ -136,7 +131,7 @@ const items = computed(() => props.windows.map((window) => {
             aria-valuemin="0"
             aria-valuemax="100"
             :aria-valuenow="item.stale ? undefined : item.usedPercent ?? undefined"
-            :aria-valuetext="item.stale ? `${item.quotaValueDisplay} · ${item.observationDisplay}` : item.quotaValueDisplay"
+            :aria-valuetext="item.ariaValueText"
           >
             <div
               class="h-full rounded-full transition-[width,background-color] duration-200 motion-reduce:transition-none"
@@ -160,7 +155,7 @@ const items = computed(() => props.windows.map((window) => {
           </p>
           <p class="m-0 flex min-w-0 items-center justify-between gap-2 text-[10px] leading-3.5 text-z-text-tertiary">
             <span class="shrink-0 font-emphasis">{{ t('common.actions.reset') }}</span>
-            <span class="min-w-0 truncate font-mono font-emphasis tabular-nums" :title="item.resetAtDisplay">
+            <span class="min-w-0 truncate font-mono font-emphasis tabular-nums">
               {{ item.resetAtDisplay }}
             </span>
           </p>

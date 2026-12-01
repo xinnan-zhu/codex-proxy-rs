@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { useI18n } from 'vue-i18n'
-import { authenticationIcon, formatAuthenticationLabel, formatProviderLabel, providerIcon } from '@/utils/providers'
+import { accountPlatform, authenticationIcon, formatAuthenticationLabel } from '@/providers/catalog'
 
 const props = withDefaults(
   defineProps<{
     provider?: string | null
+    platformIcon?: string | null
+    showPlatformLabel?: boolean
     authenticationKind?: string | null
     size?: 'xs' | 'sm' | 'md'
   }>(),
@@ -15,64 +16,40 @@ const props = withDefaults(
   },
 )
 
-const { t } = useI18n({ useScope: 'global' })
-
-const normalizedProvider = computed(() => (props.provider ?? '').trim().toLowerCase())
-const providerIconComponent = computed(() => normalizedProvider.value
-  ? providerIcon(normalizedProvider.value)
-  : undefined)
+const platform = computed(() => accountPlatform(props))
 const authenticationIconComponent = computed(() => authenticationIcon(props.authenticationKind))
 const showAuthenticationKind = computed(() => props.authenticationKind !== undefined)
-const groupGapClass = computed(() => {
-  if (props.size === 'xs')
-    return 'gap-0.75'
-  return props.size === 'sm'
-    ? 'gap-1'
-    : 'gap-2'
-})
-const iconContainerClass = computed(() => {
-  if (props.size === 'xs')
-    return 'size-4.5 rounded-md'
-  return props.size === 'sm'
-    ? 'size-5 rounded-md'
-    : 'size-7 rounded-lg'
-})
-const iconClass = computed(() => {
-  if (props.size === 'xs')
-    return 'size-2.5'
-  return props.size === 'sm'
-    ? 'size-3'
-    : 'size-4'
-})
-
-const providerLabel = computed(() => formatProviderLabel(props.provider, t('common.providers.unknown')))
+const sizeClasses = {
+  xs: { gap: 'gap-0.75', container: 'size-4.5 rounded-md', icon: 'size-2.5' },
+  sm: { gap: 'gap-1', container: 'size-5 rounded-md', icon: 'size-3' },
+  md: { gap: 'gap-2', container: 'size-7 rounded-lg', icon: 'size-3.25' },
+}
+const classes = computed(() => sizeClasses[props.size])
 
 const authenticationLabel = computed(() => formatAuthenticationLabel(props.authenticationKind))
 </script>
 
 <template>
-  <span class="inline-flex items-center whitespace-nowrap" :class="groupGapClass">
+  <span class="inline-flex max-w-full items-center whitespace-nowrap" :class="classes.gap">
     <span
       class="inline-flex shrink-0 items-center justify-center bg-z-fill-secondary/80 text-z-text"
-      :class="iconContainerClass"
-      :title="providerLabel"
+      :class="classes.container"
     >
-      <component :is="providerIconComponent" v-if="providerIconComponent" :class="iconClass" />
+      <component :is="platform.icon" v-if="platform.icon" :class="classes.icon" />
       <span v-else class="text-[10px] font-heavy text-z-text-quaternary">?</span>
     </span>
+
+    <span :class="showPlatformLabel ? 'truncate text-z-sm font-bold text-z-text' : 'sr-only'">{{ platform.label }}</span>
 
     <span
       v-if="showAuthenticationKind"
       class="inline-flex shrink-0 items-center justify-center bg-z-fill-secondary/80 text-z-text"
-      :class="iconContainerClass"
-      :title="authenticationLabel"
+      :class="classes.container"
     >
-      <component :is="authenticationIconComponent" v-if="authenticationIconComponent" :class="iconClass" />
+      <component :is="authenticationIconComponent" v-if="authenticationIconComponent" :class="classes.icon" />
       <span v-else class="text-[10px] font-heavy text-z-text-quaternary">?</span>
     </span>
 
-    <span class="sr-only">
-      {{ providerLabel }}<template v-if="showAuthenticationKind">，{{ authenticationLabel }}</template>
-    </span>
+    <span v-if="showAuthenticationKind" class="sr-only">，{{ authenticationLabel }}</span>
   </span>
 </template>

@@ -1,32 +1,32 @@
-# v3.52.0
+# v3.60.4
 
-同步上游 v3.46.0 至 v3.52.0，保留按 Key 和模型设置 Fast、额度重置后恢复继承、xAI 额度刷新与推理强度记录、费用效率、速率估算和系统更新代理
+同步上游 v3.52.1 至 v3.60.4 及当前 main 的账号名称、额度预热修复，保留 Key 模型 Fast 与额度重置后恢复继承、xAI 额度刷新与推理强度记录、费用效率、统计模型筛选、速率估算和系统更新代理
 
 ## 新增功能
 
-- 请求记录支持按历史账号名称或邮箱筛选，区分 Fast 与 Ultrafast 标识，内置 GPT-6.2 Astra 和 Sol 价目，Ultrafast 暂按常规价估算
-- 额度调度支持独立配置 5 小时、周、月重置窗口系数，智能调度与额度调度分别保存偏好
-- OpenAI 通用额度桶可配置重置后预热，默认关闭；定时预热支持多条 Cron 规则
-- 请求历史保留期可设置为超过 31 天的正整数，保留已有设置
-- 管理端支持安装为 PWA 独立窗口应用，源码构建可配置 URL 子路径前缀
-- 插件可查询已保留的历史额度观测，调度插件可识别账号的会话绑定与选号关系
+- 接入 Antigravity OAuth，支持授权与凭据导入、模型与额度管理，以及原生 GenAI、Responses、Chat Completions 和 Messages 调用
+- 账号分组支持模型允许／拒绝列表、子代理权限和 Ultrafast 档位，已有分组默认允许全部模型和子代理
+- API Key 支持批量编辑、生效与到期时间、近 7／30 天模型统计，以及日／周额度窗口对齐到参考账号
+- 提示词改写支持按平台设置文本或正则规则、捕获组替换和匹配预览，Token 计数同步应用规则
+- OpenAI 连接池、数据驻留和账号路由可在平台设置中在线调整
+- 代理支持自定义 HTTPS 测试目标，账号支持自定义品牌图标，热点诊断支持按平台查看
+- 客户端配置支持 OpenAI、xAI、Antigravity 和 CC Switch，隐私设置增加按账号与会话匿名化工作区
 
 ## 问题修复
 
-- 改进 WebSocket 大请求、背压与建连失败恢复，同一请求跳过已确认不可达的代理入口
-- 修正原生续接的容量拒绝恢复、Claude Messages 会话亲和及无状态码的流内请求错误分类
-- 目录刷新、预热和连接测试使用全局客户端画像，自动画像每小时检查版本，保留模型排除规则
-- 修复只读目录更新或回滚的权限处理，以及管理端主题和 PWA 标题栏显示
-- 更新 Quinn、rustix 等依赖，修复已知安全问题
+- 改进 OpenAI WebSocket 建连、上传超时、续接恢复、生图账号回退和额度耗尽后的恢复判断
+- 修复 Antigravity 跨模型思考签名、原生工具 ID、系统指令、网页搜索和模型分组额度的处理
+- 改进 xAI 原生转发与客户端历史保留，继续定时刷新正常账号额度
+- 请求记录支持按错误来源筛选并显示常见错误说明，账号排序和用量展示统一使用账号显示名称
+- 修复重置卡消费后的周额度桶预热，减少重复持久化和数据库写入
+- 更新界面组件与依赖，改善弹窗、表单、深色主题和截断文本展示
 
 ## 升级须知
 
-- 出站请求未显式选择代理时，按部署的 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 和 NO_PROXY 设置选择出口；系统更新单独选择的代理继续优先使用
-- 额度重置窗口系数默认全为 0；依赖重置时间评分的智能调度请至少设置一个正系数
-- 管理 API 调用方须将请求记录参数 accountName 改为 accountSearch，将账号 quotaLimits 改为 quotaSettings，并为运行设置更新补充 quotaResetWindowWeights
-- 调度插件 scheduler 能力升级至 v4，使用 v3 的插件须适配后使用
-- 请使用 PostgreSQL 16 或更高版本，默认 Compose 使用 PostgreSQL 18；数据库迁移保留已有额度上限，额度桶预热默认关闭
-- Responses 的部分会话与线程标识映射会变化，账号隔离保留；URL 子路径在构建时确定，使用此前缀需重新构建并配置反向代理
-- 提供 Linux amd64 更新包和 [GHCR 镜像](https://github.com/xinnan-zhu/codex-proxy-rs/pkgs/container/codex-proxy-rs)
+- OpenAI 请求国家默认改为空值，数据驻留默认留空；升级会将已有“跟随位置”和驻留值 `us` 改为上述默认值，包括手动保存的同值设置，自定义国家、透传和其他驻留值保留；需要原值请在升级后到 OpenAI 平台设置重新保存
+- YAML 中 `openai.residency`、`openai.account_routing_override` 和 `openai.ws_pool` 不再生效；请记录自定义值，在管理端重新保存并移除旧字段，连接池始终启用
+- 未设有效期的已有 Key 保持长期有效；手动重置日／周预算后，从重置时起算 24 小时／7 天
+- 管理 API 的客户端身份配置统一使用 `providerRequestProfiles`／`providerRequestProfileOverrides`，账号代理使用 `outboundProxyId`，亲和配置使用 `accountAffinity`／`sessionAffinityTtlHours`；保存运行设置须提交完整的新字段，调用相关能力的插件需按当前 SDK 适配
+- 请使用 PostgreSQL 16 或更高版本；提供 Linux amd64 更新包和 [GHCR 镜像](https://github.com/xinnan-zhu/codex-proxy-rs/pkgs/container/codex-proxy-rs)
 
-[上游变更对比](https://github.com/zyycn/codex-proxy-rs/compare/v3.45.2...v3.52.0)
+[上游变更对比](https://github.com/zyycn/codex-proxy-rs/compare/v3.52.0...329503d96)

@@ -40,6 +40,8 @@ pub enum ProviderErrorKind {
     RateLimited,
     /// Credential 配额耗尽
     QuotaExhausted,
+    /// 本地选号确认当前请求的全部可选账号额度耗尽
+    AccountPoolQuotaExhausted,
     /// 仍有符合条件的账号，但它们暂时没有可调度容量
     AccountCapacityUnavailable,
     ConcurrencyQueueFull,
@@ -84,6 +86,7 @@ impl ProviderErrorKind {
             Self::RequestPolicyDenied => "request_policy_denied",
             Self::RateLimited => "rate_limited",
             Self::QuotaExhausted => "quota_exhausted",
+            Self::AccountPoolQuotaExhausted => "account_pool_quota_exhausted",
             Self::AccountCapacityUnavailable => "account_capacity_unavailable",
             Self::ConcurrencyQueueFull => "concurrency_queue_full",
             Self::ConcurrencyQueueTimeout => "concurrency_queue_timeout",
@@ -186,6 +189,16 @@ pub struct ClientVisibleUpstreamError {
 }
 
 impl ClientVisibleUpstreamError {
+    /// Responses 客户端据此重新提交完整输入
+    #[must_use]
+    pub fn previous_response_not_found() -> Self {
+        Self::new(
+            "Previous response was not found. Retrying the full request.",
+            Some("previous_response_not_found".to_owned()),
+            Some("invalid_request_error".to_owned()),
+        )
+    }
+
     /// 原样保存结构化上游 `message`、`code` 和 `type`
     #[must_use]
     pub fn new(
@@ -428,7 +441,7 @@ impl ProviderConnectionObservation {
 
 /// 只供当前客户端请求使用的 HTTP 失败响应
 ///
-/// 通常保留原始上游响应；Provider 也可为明确的恢复流程准备客户端投影
+/// Provider 可透传上游 HTTP 响应，也可按客户端协议构造错误正文
 /// 投影不能覆盖 [`ProviderError`] 中用于诊断和记账的真实上游事实
 ///
 /// 该值不属于稳定诊断事实，不能进入日志或持久化
@@ -511,6 +524,7 @@ impl fmt::Debug for ClientVisibleUpstreamResponse {
 /// Core 会在任何持久化或日志记录前取走
 /// 这些事件，不能把它们当作诊断上下文使用
 pub struct ProviderError {
+    denied_group_feature: Option<DeniedGroupFeature>,
     kind: ProviderErrorKind,
     send_state: UpstreamSendState,
     upstream_status: Option<u16>,
@@ -544,9 +558,18 @@ struct ProviderErrorUpstreamValues {
 
 #[derive(Clone, Default)]
 struct ProviderErrorFailureObservation {
+    invalid_request_message: Option<&'static str>,
+    invalid_request_details: Option<RequestErrorDetails>,
     unreachable_proxy: Option<crate::upstream::ProxyEndpoint>,
     continuation_unavailable_reason: Option<&'static str>,
     connection: Option<ProviderConnectionObservation>,
+}
+
+/// 本地校验显式提供的协议字段，不从任意错误来源或请求值反推
+#[derive(Clone)]
+struct RequestErrorDetails {
+    code: &'static str,
+    parameter: Option<String>,
 }
 
 #[derive(Clone)]
@@ -559,6 +582,7 @@ impl ProviderError {
         Self {
             kind,
             send_state,
+            denied_group_feature: None,
             upstream_status: None,
             upstream_values: None,
             retry_after: None,
@@ -580,6 +604,51 @@ impl ProviderError {
             client_visible_upstream_response: None,
             atomic_client_events: None,
         }
+    }
+
+    /// 本地请求校验只向客户端返回固定提示，内部原因仍独立保存
+    #[must_use]
+    pub fn invalid_request(message: &'static str) -> Self {
+        let mut error = Self::new(
+            ProviderErrorKind::InvalidRequest,
+            UpstreamSendState::NotSent,
+        );
+        error.failure_observation_mut().invalid_request_message = Some(message);
+        error
+    }
+
+    /// 附加本地请求校验的安全机器码与协议字段路径，禁止传入字段值
+    #[must_use]
+    pub fn with_request_details(mut self, code: &'static str, parameter: Option<&str>) -> Self {
+        self.failure_observation_mut().invalid_request_details = Some(RequestErrorDetails {
+            code,
+            parameter: parameter.map(str::to_owned),
+        });
+        self
+    }
+
+    /// 当前上游无法解析 Responses 历史，仅客户端持有完整输入可重放
+    #[must_use]
+    pub fn responses_replay_required(reason: &'static str, send_state: UpstreamSendState) -> Self {
+        Self::new(ProviderErrorKind::ContinuationRecoveryRequired, send_state)
+            .with_continuation_failure(ContinuationFailure::HistoryUnavailable)
+            .with_continuation_recovery_disposition(
+                ContinuationRecoveryDisposition::ClientReplayRequired,
+            )
+            .with_continuation_unavailable_reason(reason)
+            .with_client_visible_upstream_error(
+                ClientVisibleUpstreamError::previous_response_not_found(),
+            )
+    }
+
+    pub(crate) fn group_feature_denied(feature: DeniedGroupFeature) -> Self {
+        let mut error = Self::new(
+            ProviderErrorKind::RequestPolicyDenied,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_prohibited();
+        error.denied_group_feature = Some(feature);
+        error
     }
 
     /// 附加合法上游状态码
@@ -836,7 +905,7 @@ impl ProviderError {
         self
     }
 
-    /// 附加仅可返回给当前请求方的原始上游 HTTP 失败响应
+    /// 附加仅可返回给当前请求方的 HTTP 失败响应
     #[must_use]
     pub fn with_client_visible_upstream_response(
         mut self,
@@ -1021,7 +1090,7 @@ impl ProviderError {
         self.client_visible_upstream_error.as_deref()
     }
 
-    /// 返回只供当前协议响应使用的原始上游 HTTP 失败响应
+    /// 返回仅供当前请求方使用的 HTTP 失败响应
     #[must_use]
     pub fn client_visible_upstream_response(&self) -> Option<&ClientVisibleUpstreamResponse> {
         self.client_visible_upstream_response.as_deref()
@@ -1029,6 +1098,9 @@ impl ProviderError {
 
     /// 绑定迁移完成后仅替换客户端恢复投影，保留原始失败的诊断与计费事实
     pub(crate) fn with_client_recovery_from(mut self, recovery: Self) -> Self {
+        if let Some(reason) = recovery.continuation_unavailable_reason() {
+            self = self.with_continuation_unavailable_reason(reason);
+        }
         self.client_visible_upstream_error = recovery.client_visible_upstream_error;
         self.client_visible_upstream_response = recovery.client_visible_upstream_response;
         self.continuation_failure = recovery.continuation_failure;
@@ -1060,6 +1132,7 @@ impl ProviderError {
     pub fn stable_snapshot(&self) -> Self {
         Self {
             kind: self.kind,
+            denied_group_feature: self.denied_group_feature,
             send_state: self.send_state,
             upstream_status: self.upstream_status,
             upstream_values: self.upstream_values.clone(),
@@ -1199,8 +1272,16 @@ pub enum GatewayErrorKind {
     ConcurrencyQueueTimeout,
     /// Provider 的本地账号基础设施不可用
     ProviderInfrastructureUnavailable,
-    /// 上游限流
+    /// 请求频率受限
     RateLimited,
+    /// Provider 账号额度耗尽
+    QuotaExhausted,
+    /// 本地可选账号池额度耗尽
+    AccountPoolQuotaExhausted,
+    /// Client Key 每分钟请求数达到上限
+    KeyRateLimited,
+    /// Client Key 并发已满且未启用排队
+    KeyConcurrencyLimited,
     /// 当前客户端 Key 的费用预算耗尽
     BudgetExhausted,
     /// 上游暂不可用
@@ -1234,6 +1315,10 @@ impl GatewayErrorKind {
             Self::ConcurrencyQueueTimeout => "concurrency_queue_timeout",
             Self::ProviderInfrastructureUnavailable => "provider_infrastructure_unavailable",
             Self::RateLimited => "rate_limited",
+            Self::QuotaExhausted => "quota_exhausted",
+            Self::AccountPoolQuotaExhausted => "account_pool_quota_exhausted",
+            Self::KeyRateLimited => "key_rate_limited",
+            Self::KeyConcurrencyLimited => "key_concurrency_limited",
             Self::BudgetExhausted => "budget_exhausted",
             Self::UpstreamUnavailable => "upstream_unavailable",
             Self::MessageTooBig => "message_too_big",
@@ -1241,6 +1326,28 @@ impl GatewayErrorKind {
             Self::Cancelled => "cancelled",
             Self::Internal => "internal_error",
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DeniedGroupFeature {
+    ImageGeneration,
+    CollaborativeSubagents,
+}
+
+impl From<DeniedGroupFeature> for GatewayError {
+    fn from(feature: DeniedGroupFeature) -> Self {
+        let (code, message) = match feature {
+            DeniedGroupFeature::ImageGeneration => (
+                "image_generation_disabled",
+                "Image generation is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::CollaborativeSubagents => (
+                "subagents_disabled",
+                "Collaborative subagents are not allowed by the API key's account groups.",
+            ),
+        };
+        Self::new(GatewayErrorKind::PolicyDenied, message).with_client_code(code)
     }
 }
 
@@ -1259,6 +1366,7 @@ pub struct GatewayError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct GatewayClientErrorDetails {
     code: Option<&'static str>,
+    parameter: Option<String>,
     retry_after: Option<Duration>,
 }
 
@@ -1274,6 +1382,20 @@ impl GatewayError {
             client_details: None,
             source: None,
         }
+    }
+
+    pub(crate) const fn concurrency_queue_full() -> Self {
+        Self::new(
+            GatewayErrorKind::ConcurrencyQueueFull,
+            "The gateway request queue is full.",
+        )
+    }
+
+    pub(crate) const fn concurrency_queue_timeout() -> Self {
+        Self::new(
+            GatewayErrorKind::ConcurrencyQueueTimeout,
+            "The request timed out in the gateway queue.",
+        )
     }
 
     #[must_use]
@@ -1327,11 +1449,15 @@ impl GatewayError {
             }
             ProviderErrorKind::InvalidRequest => Self::new(
                 GatewayErrorKind::InvalidRequest,
-                "Invalid upstream request.",
+                error
+                    .failure_observation
+                    .as_ref()
+                    .and_then(|details| details.invalid_request_message)
+                    .unwrap_or("Invalid upstream request."),
             ),
             ProviderErrorKind::SessionPolicyRestricted => Self::new(
                 GatewayErrorKind::InvalidRequest,
-                "No accounts are available under this conversation's restrictions.",
+                "Gateway session restrictions exclude all eligible accounts.",
             ),
             ProviderErrorKind::ContinuationRecoveryRequired => Self::new(
                 GatewayErrorKind::InvalidRequest,
@@ -1345,28 +1471,30 @@ impl GatewayError {
                 GatewayErrorKind::UpstreamUnavailable,
                 "The upstream account cannot access the service.",
             ),
-            ProviderErrorKind::RequestPolicyDenied => {
-                Self::new(GatewayErrorKind::PolicyDenied, "Request blocked by policy.")
+            ProviderErrorKind::RequestPolicyDenied => error.denied_group_feature.map_or_else(
+                || Self::new(GatewayErrorKind::PolicyDenied, "Request blocked by policy."),
+                Self::from,
+            ),
+            ProviderErrorKind::RateLimited => {
+                Self::new(GatewayErrorKind::RateLimited, "Request rate limit reached.")
             }
-            ProviderErrorKind::RateLimited | ProviderErrorKind::QuotaExhausted => Self::new(
-                GatewayErrorKind::RateLimited,
-                "Upstream capacity is temporarily unavailable.",
+            ProviderErrorKind::QuotaExhausted => Self::new(
+                GatewayErrorKind::QuotaExhausted,
+                "Account quota is exhausted.",
             ),
-            ProviderErrorKind::ConcurrencyQueueFull => Self::new(
-                GatewayErrorKind::ConcurrencyQueueFull,
-                "Request queue is full.",
+            ProviderErrorKind::AccountPoolQuotaExhausted => Self::new(
+                GatewayErrorKind::AccountPoolQuotaExhausted,
+                "No eligible gateway account has quota for this request.",
             ),
-            ProviderErrorKind::ConcurrencyQueueTimeout => Self::new(
-                GatewayErrorKind::ConcurrencyQueueTimeout,
-                "Request queue wait timed out.",
-            ),
+            ProviderErrorKind::ConcurrencyQueueFull => Self::concurrency_queue_full(),
+            ProviderErrorKind::ConcurrencyQueueTimeout => Self::concurrency_queue_timeout(),
             ProviderErrorKind::AccountCapacityUnavailable => Self::new(
                 GatewayErrorKind::AccountCapacityUnavailable,
-                "All eligible upstream accounts are temporarily busy.",
+                "The gateway account pool is busy.",
             ),
             ProviderErrorKind::NoEligibleAccount => Self::new(
                 GatewayErrorKind::NoAvailableProvider,
-                "No upstream provider is available for this request.",
+                "The gateway found no eligible account for this request.",
             ),
             ProviderErrorKind::AccountClientRestricted => Self::new(
                 GatewayErrorKind::PolicyDenied,
@@ -1374,7 +1502,7 @@ impl GatewayError {
             ),
             ProviderErrorKind::ProviderInfrastructureUnavailable => Self::new(
                 GatewayErrorKind::ProviderInfrastructureUnavailable,
-                "Upstream accounts are temporarily inaccessible.",
+                "Gateway account selection is temporarily unavailable.",
             ),
             ProviderErrorKind::Timeout => {
                 Self::new(GatewayErrorKind::Timeout, "Upstream request timed out.")
@@ -1395,6 +1523,17 @@ impl GatewayError {
                 "Upstream service is unavailable.",
             ),
         };
+        let mut gateway = gateway;
+        if gateway.kind() == GatewayErrorKind::InvalidRequest
+            && let Some(details) = error
+                .failure_observation
+                .as_ref()
+                .and_then(|observation| observation.invalid_request_details.as_ref())
+        {
+            let client = gateway.client_details.get_or_insert_with(Default::default);
+            client.code = Some(details.code);
+            client.parameter.clone_from(&details.parameter);
+        }
         let gateway = match error.diagnostic() {
             Some(diagnostic) => gateway.with_diagnostic(diagnostic.clone()),
             None => gateway,
@@ -1465,6 +1604,14 @@ impl GatewayError {
                     .as_ref()
                     .and_then(|details| details.code)
             })
+    }
+
+    /// 返回本地校验明确标注的协议字段路径，不包含请求值
+    #[must_use]
+    pub fn client_error_parameter(&self) -> Option<&str> {
+        self.client_details
+            .as_ref()
+            .and_then(|details| details.parameter.as_deref())
     }
 }
 

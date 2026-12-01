@@ -16,23 +16,27 @@ use gateway_admin::{
         MutationContext,
         account_groups::AccountGroupRef as AdminAccountGroupRef,
         client_keys::{
+            BatchUpdateClientKeys, BudgetReferenceAccountPage,
             ClientKeyCursor as AdminClientKeyCursor,
             ClientKeyCursorValue as AdminClientKeyCursorValue,
             ClientKeyListQuery as AdminClientKeyListQuery, ClientKeyPage as AdminClientKeyPage,
             ClientKeyRecord as AdminClientKeyRecord, ClientKeySecret as AdminClientKeySecret,
             ClientKeySort as AdminClientKeySort, ClientKeySortField as AdminClientKeySortField,
-            DeleteClientKey, NewClientKey, ResetClientKeyBudget, SetClientKeyEnabled,
-            SortDirection as AdminSortDirection, UpdateClientKey as AdminUpdateClientKey,
+            DeleteClientKey, NewClientKey, ProviderRequestProfileOverrides, ResetClientKeyBudget,
+            SetClientKeyEnabled, SortDirection as AdminSortDirection,
+            UpdateClientKey as AdminUpdateClientKey,
         },
     },
-    ports::store::{AdminStoreResult, ClientKeyStore},
+    ports::store::{AdminStoreResult, BatchClientKeyProfileMerger, ClientKeyStore},
 };
 use gateway_core::{
     account::OpaqueProviderData,
     engine::budget::{ClientBudgetLimits, ClientBudgetStatus},
     engine::execution::ClientApiKeyUsageSink,
     metering::Decimal,
-    policy::{ClientApiKeyId, ClientPeerSharing, PlaintextClientApiKey, RateLimits},
+    policy::{
+        ClientApiKeyId, ClientKeyValidity, ClientPeerSharing, PlaintextClientApiKey, RateLimits,
+    },
     routing::{AccountGroupId, ProviderKind},
     task::{DaemonTask, WorkerDaemonContext, WorkerTaskError},
 };
@@ -55,6 +59,7 @@ const CLIENT_API_KEY_LAST_USED_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(
 pub struct ClientApiKeySnapshot {
     pub model_fast_reset_at: Option<std::time::SystemTime>,
     pub model_fast_modes: gateway_core::account::ModelFastModes,
+    pub validity: ClientKeyValidity,
     pub peer_sharing: ClientPeerSharing,
     pub name_snapshot: Option<String>,
     pub request_profiles: std::collections::BTreeMap<
@@ -76,6 +81,7 @@ impl ClientApiKeySnapshot {
         requests_per_minute: i64,
     ) -> StoreResult<Self> {
         Ok(Self {
+            validity: ClientKeyValidity::default(),
             peer_sharing: ClientPeerSharing::default(),
             name_snapshot: None,
             model_fast_reset_at: None,
@@ -127,6 +133,7 @@ pub struct ClientApiKeyRecord {
     pub fast_mode_reset:
         Option<gateway_admin::model::client_key_fast_reset::ClientKeyFastResetPlan>,
     pub model_fast_modes: gateway_core::account::ModelFastModes,
+    pub validity: ClientKeyValidity,
     pub peer_sharing: ClientPeerSharing,
     pub request_profile_overrides: BTreeMap<ProviderKind, OpaqueProviderData>,
     pub id: String,
@@ -292,6 +299,7 @@ pub struct NewClientApiKey {
     pub fast_mode_reset:
         Option<gateway_admin::model::client_key_fast_reset::ClientKeyFastResetPlan>,
     pub model_fast_modes: gateway_core::account::ModelFastModes,
+    pub validity: ClientKeyValidity,
     pub peer_sharing: ClientPeerSharing,
     pub request_profile_overrides: BTreeMap<ProviderKind, OpaqueProviderData>,
     pub id: String,
@@ -335,6 +343,7 @@ pub struct UpdateClientApiKeyDetails {
     pub fast_mode_reset_update:
         Option<Option<gateway_admin::model::client_key_fast_reset::ClientKeyFastResetPlan>>,
     pub model_fast_modes: Option<gateway_core::account::ModelFastModes>,
+    pub validity: Option<ClientKeyValidity>,
     pub peer_sharing: Option<ClientPeerSharing>,
     pub request_profile_override_updates: BTreeMap<ProviderKind, Option<OpaqueProviderData>>,
     pub id: String,
@@ -401,8 +410,8 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
         query.validate()?;
         let total = count_client_api_keys(&self.pool, query.search.as_deref()).await?;
         let mut statement = QueryBuilder::<Postgres>::new(
-            "select k.id, k.name, k.label, k.provider_request_profiles_json as request_profile_overrides, k.peer_sharing_json, k.model_fast_modes_json, k.fast_mode_reset_json,
-                    left(k.key, least(10, length(k.key) / 2)) as prefix, k.enabled,
+            "select k.id, k.name, k.label, k.peer_sharing_json, k.model_fast_modes_json, k.fast_mode_reset_json, k.provider_request_profiles_json as request_profile_overrides,
+                    left(k.key, least(10, length(k.key) / 2)) as prefix, k.enabled, k.starts_at, k.expires_at,
                     k.max_concurrency, k.requests_per_minute, k.last_used_at, k.created_at,
                     k.updated_at, '[]'::jsonb as groups, '{}'::text[] as provider_kinds
              from client_api_keys k
@@ -461,8 +470,8 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
     async fn get_client_api_key(&self, id: &str) -> StoreResult<Option<ClientApiKeyRecord>> {
         require_nonempty(ENTITY, "id", id)?;
         let record = sqlx::query(
-            "select k.id, k.name, k.label, k.provider_request_profiles_json as request_profile_overrides, k.peer_sharing_json, k.model_fast_modes_json, k.fast_mode_reset_json,
-                    left(k.key, least(10, length(k.key) / 2)) as prefix, k.enabled,
+            "select k.id, k.name, k.label, k.peer_sharing_json, k.model_fast_modes_json, k.fast_mode_reset_json, k.provider_request_profiles_json as request_profile_overrides,
+                    left(k.key, least(10, length(k.key) / 2)) as prefix, k.enabled, k.starts_at, k.expires_at,
                     k.max_concurrency, k.requests_per_minute, k.last_used_at, k.created_at,
                     k.updated_at, coalesce(groups.groups, '[]'::jsonb) as groups,
                     case
@@ -700,10 +709,11 @@ impl PgAdminClientKeyStore {
         }
     }
 
-    /// 会话恢复只读启用状态，不加载明文凭据或其他 Key 的资料
+    /// 会话恢复只读启用状态和有效期，不加载明文凭据或其他 Key 的资料
     pub async fn is_enabled(&self, id: &ClientApiKeyId) -> AdminStoreResult<bool> {
         sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM client_api_keys WHERE id = $1 AND enabled)",
+            "SELECT EXISTS(SELECT 1 FROM client_api_keys WHERE id = $1 AND enabled
+             AND (starts_at IS NULL OR starts_at <= now()) AND (expires_at IS NULL OR now() < expires_at))",
         )
         .bind(id.as_str())
         .fetch_one(&self.keys.pool)
@@ -851,12 +861,79 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         Ok(revision)
     }
 
+    async fn client_key_budget(
+        &self,
+        id: &ClientApiKeyId,
+    ) -> AdminStoreResult<Option<ClientBudgetStatus>> {
+        super::client_budgets::read_client_key_budgets(&self.keys.pool, &[id.as_str()])
+            .await
+            .map(|mut budgets| budgets.remove(id.as_str()))
+            .map_err(|error| admin_store_error(ENTITY, error))
+    }
+
+    async fn budget_reference_accounts(
+        &self,
+        id: &gateway_core::policy::ClientApiKeyId,
+        search: &str,
+        after: &str,
+    ) -> AdminStoreResult<BudgetReferenceAccountPage> {
+        use gateway_admin::model::client_keys::BudgetReferenceAccount;
+        const PAGE_SIZE: u8 = 20;
+        let store_error =
+            |operation, source| admin_store_error(ENTITY, postgres_unavailable(operation, source));
+        // 空分组表示全部账号，只有启用分组内的成员可作为受限密钥的参考账号
+        let groups: Vec<String> = sqlx::query_scalar(
+            "select array(select account_group_id from client_api_key_groups where client_api_key_id = k.id)
+             from client_api_keys k where k.id = $1",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.keys.pool)
+        .await
+        .map_err(|error| store_error("read key groups", error))?
+        .ok_or_else(|| admin_store_error(ENTITY, StoreError::NotFound {
+            source: None, entity: ENTITY, id: id.as_str().to_owned()
+        }))?;
+        let rows: Vec<(String, String, Option<String>, String, Option<String>)> = sqlx::query_as(
+            "select a.id, a.name, a.email, a.provider_kind, a.platform_icon from provider_accounts a
+             where a.id > $1
+               and ($2 = '' or strpos(lower(a.name), lower($2)) > 0
+                         or strpos(lower(coalesce(a.email, '')), lower($2)) > 0)
+               and (cardinality($3::text[]) = 0 or exists (
+                   select 1 from account_group_accounts m join account_groups g on g.id = m.account_group_id
+                   where m.provider_account_id = a.id and m.account_group_id = any($3) and g.enabled))
+             order by a.id limit $4",
+        )
+        .bind(after)
+        .bind(search)
+        .bind(&groups)
+        .bind(i64::from(PAGE_SIZE) + 1)
+        .fetch_all(&self.keys.pool)
+        .await
+        .map_err(|error| store_error("select reference accounts", error))?;
+        let has_more = rows.len() > usize::from(PAGE_SIZE);
+        let items: Vec<_> = rows
+            .into_iter()
+            .take(usize::from(PAGE_SIZE))
+            .map(
+                |(id, name, email, provider, platform_icon)| BudgetReferenceAccount {
+                    platform_icon,
+                    id,
+                    name,
+                    email,
+                    provider,
+                },
+            )
+            .collect();
+        let next_cursor = items.last().filter(|_| has_more).map(|row| row.id.clone());
+        Ok(BudgetReferenceAccountPage { items, next_cursor })
+    }
+
     async fn client_key_budget_window(
         &self,
         id: &ClientApiKeyId,
         period: gateway_admin::model::client_keys::ClientKeyBudgetWindowPeriod,
     ) -> AdminStoreResult<gateway_admin::model::client_keys::ClientKeyBudgetWindow> {
-        super::client_budget_windows::get(&self.keys.pool, id, period).await
+        super::client_budgets::windows::get(&self.keys.pool, id, period).await
     }
 
     async fn set_client_key_budget_window(
@@ -865,7 +942,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         origin: gateway_admin::model::client_keys::ClientKeyBudgetMutationOrigin,
         context: &MutationContext,
     ) -> AdminStoreResult<u64> {
-        super::client_budget_windows::set(&self.keys.pool, command, origin, context).await
+        super::client_budgets::windows::set(&self.keys.pool, command, origin, context).await
     }
 
     async fn update_client_key_budget_limits(
@@ -1037,6 +1114,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                 NewClientApiKey {
                     model_fast_modes: command.model_fast_modes,
                     fast_mode_reset: command.fast_mode_reset,
+                    validity: command.validity,
                     peer_sharing: command.peer_sharing,
                     request_profile_overrides: command.request_profile_overrides,
                     id: id.as_str().to_owned(),
@@ -1070,6 +1148,8 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         "model_fast_modes_json",
                         "fast_mode_reset_json",
                         "peer_sharing_json",
+                        "starts_at",
+                        "expires_at",
                     ]
                     .into_iter()
                     .map(str::to_owned)
@@ -1094,6 +1174,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                     model_fast_modes: command.model_fast_modes,
                     fast_mode_reset_update: command.fast_mode_reset_update,
                     expected_fast_mode_reset: command.expected_fast_mode_reset,
+                    validity: command.validity,
                     peer_sharing: command.peer_sharing,
                     request_profile_override_updates: command.request_profile_override_updates,
                     id: id.as_str().to_owned(),
@@ -1127,6 +1208,13 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         "peer_sharing_json",
                     ]
                     .into_iter()
+                    .chain(
+                        command
+                            .validity
+                            .map(|_| ["starts_at", "expires_at"])
+                            .into_iter()
+                            .flatten(),
+                    )
                     .map(str::to_owned)
                     .collect(),
                 ),
@@ -1134,6 +1222,55 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             .await
             .map_err(|error| admin_store_error(ENTITY, error))?;
         Ok((admin_revision(revision)?, self.required_record(&id).await?))
+    }
+
+    async fn batch_update_client_keys(
+        &self,
+        command: BatchUpdateClientKeys,
+        merge_profiles: BatchClientKeyProfileMerger,
+        context: &MutationContext,
+    ) -> AdminStoreResult<gateway_admin::model::Revision> {
+        let mut fields = Vec::new();
+        if let Some(groups) = &command.group_ids {
+            fields.push("group_ids".to_owned());
+            fields.push(
+                if groups.is_empty() {
+                    "routing_scope:all"
+                } else {
+                    "routing_scope:groups"
+                }
+                .to_owned(),
+            );
+        }
+        fields.extend(
+            [
+                (command.enabled.is_some(), "enabled"),
+                (command.max_concurrency.is_some(), "max_concurrency"),
+                (command.requests_per_minute.is_some(), "requests_per_minute"),
+                (command.daily_limit_usd.is_some(), "daily_limit_usd"),
+                (command.weekly_limit_usd.is_some(), "weekly_limit_usd"),
+                (!command.peer_sharing.is_empty(), "peer_sharing_json"),
+                (
+                    !command.request_profile_override_updates.is_empty()
+                        || command.installation_seed.is_some(),
+                    "provider_request_profiles_json",
+                ),
+            ]
+            .into_iter()
+            .filter(|(changed, _)| *changed)
+            .map(|(_, field)| field.to_owned()),
+        );
+        let audit = mutation_audit(
+            context,
+            MutationAuditOperation::ClientApiKeyBatchUpdate,
+            "client_api_keys",
+            fields,
+        );
+        self.control_plane
+            .batch_update_client_keys(command, merge_profiles, audit)
+            .await
+            .map_err(|error| admin_store_error(ENTITY, error))
+            .and_then(admin_revision)
     }
 
     async fn set_client_key_enabled(
@@ -1257,6 +1394,7 @@ fn admin_client_key_record(record: ClientApiKeyRecord) -> AdminStoreResult<Admin
     Ok(AdminClientKeyRecord {
         model_fast_modes: record.model_fast_modes,
         fast_mode_reset: record.fast_mode_reset,
+        validity: record.validity,
         peer_sharing: record.peer_sharing,
         request_profile_overrides: record.request_profile_overrides,
         id: ClientApiKeyId::new(record.id)
@@ -1310,8 +1448,8 @@ pub(crate) async fn insert_client_api_key_in_transaction(
     sqlx::query(
         "insert into client_api_keys (
            id, name, label, key, enabled, max_concurrency, requests_per_minute,
-           last_used_at, created_at, updated_at, daily_limit_usd, weekly_limit_usd, provider_request_profiles_json, model_fast_modes_json, fast_mode_reset_json, peer_sharing_json
-         ) values ($1, $2, $3, $4, true, $5, $6, null, now(), now(), $7::text::numeric, $8::text::numeric, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb)",
+           last_used_at, created_at, updated_at, daily_limit_usd, weekly_limit_usd, provider_request_profiles_json, model_fast_modes_json, fast_mode_reset_json, peer_sharing_json, starts_at, expires_at
+         ) values ($1, $2, $3, $4, true, $5, $6, null, now(), now(), $7::text::numeric, $8::text::numeric, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13, $14)",
     )
     .bind(&key.id)
     .bind(key.name.trim())
@@ -1325,6 +1463,8 @@ pub(crate) async fn insert_client_api_key_in_transaction(
     .bind(sqlx::types::Json(&key.model_fast_modes))
     .bind(key.fast_mode_reset.as_ref().map(sqlx::types::Json))
     .bind(sqlx::types::Json(key.peer_sharing))
+    .bind(key.validity.starts_at)
+    .bind(key.validity.expires_at)
     .execute(&mut **transaction)
     .await
     .map_err(|error| {
@@ -1342,7 +1482,12 @@ pub(crate) async fn insert_client_api_key_in_transaction(
             postgres_unavailable("insert client API key in transaction", error)
         }
     })?;
-    replace_client_api_key_groups_in_transaction(transaction, &key.id, &key.group_ids).await?;
+    replace_client_api_key_groups_in_transaction(
+        transaction,
+        std::slice::from_ref(&key.id),
+        &key.group_ids,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1401,7 +1546,9 @@ pub(crate) async fn update_client_api_key_in_transaction(
                  || $9::jsonb,
              model_fast_modes_json = coalesce($10::jsonb, model_fast_modes_json),
              fast_mode_reset_json = case when $11::boolean then $12::jsonb else fast_mode_reset_json end,
-             peer_sharing_json = coalesce($16::jsonb, peer_sharing_json)
+             peer_sharing_json = coalesce($16::jsonb, peer_sharing_json),
+             starts_at = case when $17 then $18 else starts_at end,
+             expires_at = case when $17 then $19 else expires_at end
          where id = $1 and (not $13::boolean or (
              fast_mode_reset_json->>'generation' is not distinct from $14::text
              and fast_mode_reset_json->'completedAt' is not distinct from $15::jsonb))",
@@ -1423,6 +1570,9 @@ pub(crate) async fn update_client_api_key_in_transaction(
     .bind(key.expected_fast_mode_reset.as_ref().and_then(Option::as_ref)
         .map(|plan| sqlx::types::Json(plan.completed_at)))
     .bind(key.peer_sharing.map(sqlx::types::Json))
+    .bind(key.validity.is_some())
+    .bind(key.validity.and_then(|range| range.starts_at))
+    .bind(key.validity.and_then(|range| range.expires_at))
     .execute(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("update client API key in transaction", source))?;
@@ -1435,7 +1585,12 @@ pub(crate) async fn update_client_api_key_in_transaction(
         });
     }
     require_changed(result.rows_affected(), &key.id)?;
-    replace_client_api_key_groups_in_transaction(transaction, &key.id, &key.group_ids).await
+    replace_client_api_key_groups_in_transaction(
+        transaction,
+        std::slice::from_ref(&key.id),
+        &key.group_ids,
+    )
+    .await
 }
 
 async fn ensure_client_key_name_available(
@@ -1508,9 +1663,118 @@ fn require_changed(rows_affected: u64, id: &str) -> StoreResult<()> {
     }
 }
 
+pub(super) async fn batch_update_client_keys_in_transaction(
+    transaction: &mut Transaction<'_, Postgres>,
+    command: &BatchUpdateClientKeys,
+    merge_profiles: &BatchClientKeyProfileMerger,
+) -> StoreResult<()> {
+    let ids: Vec<_> = command
+        .ids
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    // 单个画像可包含多个 64 KiB 的 Provider 配置，分段合并以限制同一事务的内存占用
+    let update_profiles =
+        !command.request_profile_override_updates.is_empty() || command.installation_seed.is_some();
+    let chunk_size = if update_profiles {
+        16
+    } else {
+        ids.len().max(1)
+    };
+    for chunk in ids.chunks(chunk_size) {
+        update_client_key_chunk(transaction, chunk, command, update_profiles, merge_profiles)
+            .await?;
+    }
+    if let Some(groups) = &command.group_ids {
+        let groups = groups
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect::<Vec<_>>();
+        replace_client_api_key_groups_in_transaction(transaction, &ids, &groups).await?;
+    }
+    Ok(())
+}
+
+async fn update_client_key_chunk(
+    transaction: &mut Transaction<'_, Postgres>,
+    ids: &[String],
+    command: &BatchUpdateClientKeys,
+    update_profiles: bool,
+    merge_profiles: &BatchClientKeyProfileMerger,
+) -> StoreResult<()> {
+    use sqlx::types::Json;
+
+    let mut profiles_by_id = BTreeMap::new();
+    let mut sharing_by_id = BTreeMap::new();
+    let update_sharing = !command.peer_sharing.is_empty();
+    let scope = command.group_ids.as_ref().map(|groups| !groups.is_empty());
+    if update_sharing || scope == Some(false) || update_profiles {
+        // 控制面版本锁串行化配置写入；用每把密钥的最终授权验证跨字段约束
+        let rows = sqlx::query_as::<_, (String, Json<ClientPeerSharing>, bool, Option<Json<ProviderRequestProfileOverrides>>)>(
+            "select k.id, k.peer_sharing_json,
+               coalesce($2, exists(select 1 from client_api_key_groups g where g.client_api_key_id = k.id)),
+               case when $3 then k.provider_request_profiles_json end
+             from client_api_keys k where k.id = any($1) order by k.id for update of k",
+        )
+        .bind(ids)
+        .bind(scope)
+        .bind(update_profiles)
+        .fetch_all(&mut **transaction)
+        .await
+        .map_err(|source| postgres_unavailable("read selected client key policies", source))?;
+        for (id, Json(sharing), has_groups, profiles) in rows {
+            if update_sharing || scope == Some(false) {
+                let sharing = command.peer_sharing.apply(sharing);
+                sharing
+                    .validate(has_groups)
+                    .map_err(|_| invalid("invalid peer sharing scope"))?;
+                if update_sharing {
+                    sharing_by_id.insert(id.clone(), sharing);
+                }
+            }
+            if let Some(Json(mut profiles)) = profiles {
+                merge_profiles(&mut profiles).map_err(|source| {
+                    invalid("invalid client key request profile").with_source(source)
+                })?;
+                validate_request_profiles(profiles.values())?;
+                profiles_by_id.insert(id, profiles);
+            }
+        }
+    }
+    let updated = sqlx::query(
+        "update client_api_keys set enabled = coalesce($2, enabled),
+            max_concurrency = coalesce($3, max_concurrency), requests_per_minute = coalesce($4, requests_per_minute),
+            daily_limit_usd = coalesce($5::text::numeric, daily_limit_usd),
+            weekly_limit_usd = coalesce($6::text::numeric, weekly_limit_usd),
+            peer_sharing_json = coalesce($7::jsonb -> id, peer_sharing_json),
+            provider_request_profiles_json = coalesce($8::jsonb -> id, provider_request_profiles_json),
+            updated_at = now()
+         where id = any($1)",
+    )
+    .bind(ids)
+    .bind(command.enabled)
+    .bind(command.max_concurrency.map(to_i64).transpose()?)
+    .bind(command.requests_per_minute.map(to_i64).transpose()?)
+    .bind(command.daily_limit_usd.map(Decimal::canonical))
+    .bind(command.weekly_limit_usd.map(Decimal::canonical))
+    .bind(Json(sharing_by_id))
+    .bind(Json(profiles_by_id))
+    .execute(&mut **transaction)
+    .await
+    .map_err(|source| postgres_unavailable("batch update client API keys", source))?;
+    if usize::try_from(updated.rows_affected()).ok() != Some(ids.len()) {
+        return Err(StoreError::NotFound {
+            source: None,
+            entity: ENTITY,
+            id: "selected client API keys".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 async fn replace_client_api_key_groups_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
-    key_id: &str,
+    key_ids: &[String],
     group_ids: &[String],
 ) -> StoreResult<()> {
     validate_group_ids(group_ids)?;
@@ -1530,8 +1794,8 @@ async fn replace_client_api_key_groups_in_transaction(
             });
         }
     }
-    sqlx::query("delete from client_api_key_groups where client_api_key_id = $1")
-        .bind(key_id)
+    sqlx::query("delete from client_api_key_groups where client_api_key_id = any($1::text[])")
+        .bind(key_ids)
         .execute(&mut **transaction)
         .await
         .map_err(|source| postgres_unavailable("delete client API key groups", source))?;
@@ -1539,9 +1803,9 @@ async fn replace_client_api_key_groups_in_transaction(
         sqlx::query(
             "insert into client_api_key_groups
              (client_api_key_id, account_group_id, created_at)
-             select $1, group_id, now() from unnest($2::text[]) group_id",
+             select key_id, group_id, now() from unnest($1::text[]) key_id cross join unnest($2::text[]) group_id",
         )
-        .bind(key_id)
+        .bind(key_ids)
         .bind(group_ids)
         .execute(&mut **transaction)
         .await
@@ -1642,6 +1906,14 @@ fn client_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<ClientApiK
                 )
                 .map_err(|source| invalid("invalid model Fast rules").with_source(source))?
                 .0,
+            validity: ClientKeyValidity {
+                starts_at: row
+                    .try_get("starts_at")
+                    .map_err(|source| invalid("invalid start time").with_source(source))?,
+                expires_at: row
+                    .try_get("expires_at")
+                    .map_err(|source| invalid("invalid expiry time").with_source(source))?,
+            },
             peer_sharing: row
                 .try_get::<sqlx::types::Json<ClientPeerSharing>, _>("peer_sharing_json")
                 .map_err(|source| invalid("invalid peer sharing").with_source(source))?

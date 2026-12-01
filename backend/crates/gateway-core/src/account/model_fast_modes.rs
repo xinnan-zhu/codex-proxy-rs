@@ -55,7 +55,9 @@ impl ModelFastModes {
                 .filter_map(|(provider, models)| {
                     let kept: BTreeMap<_, _> = models
                         .iter()
-                        .filter(|(_, mode)| **mode != FastMode::Enabled)
+                        .filter(|(_, mode)| {
+                            !matches!(**mode, FastMode::Enabled | FastMode::Ultrafast)
+                        })
                         .map(|(model, mode)| (model.clone(), *mode))
                         .collect();
                     (!kept.is_empty()).then_some((provider.clone(), kept))
@@ -70,7 +72,9 @@ impl ModelFastModes {
             .get(provider)
             .into_iter()
             .flat_map(|models| models.iter())
-            .filter_map(|(model, mode)| (*mode == FastMode::Enabled).then_some(model.as_str()))
+            .filter_map(|(model, mode)| {
+                matches!(*mode, FastMode::Enabled | FastMode::Ultrafast).then_some(model.as_str())
+            })
             .collect()
     }
 

@@ -12,8 +12,6 @@ mod core_adapter;
 mod deletion;
 mod protection_revision;
 mod quota;
-mod quota_forecast;
-mod quota_history;
 mod timestamps;
 mod usage_projection;
 
@@ -475,6 +473,7 @@ async fn profile_changes_survive_inflight_background_and_manual_token_refresh() 
         .update_account(
             UpdateAccount {
                 codex_only: None,
+                platform_icon: None,
                 account_id: id.to_string(),
                 name: Some("renamed team".to_owned()),
                 notes: None,
@@ -717,14 +716,18 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
     let now = Utc::now();
 
     let mut alpha = account("acct_alpha", "user-alpha");
+    alpha.name = "Zulu".to_owned();
     alpha.email = Some("alpha@example.invalid".to_owned());
     let mut beta = account("acct_beta", "user-beta");
     beta.provider_kind = "xai".to_owned();
+    beta.name = "Team".to_owned();
     beta.email = Some("beta@example.invalid".to_owned());
     beta.credential_state = CredentialState::Banned;
     let mut charlie = account("acct_charlie", "user-charlie");
+    charlie.name = "Team".to_owned();
     charlie.email = Some("charlie@example.invalid".to_owned());
     let mut invalid = account("acct_invalid", "user-invalid");
+    invalid.name = " ".to_owned();
     invalid.email = Some("invalid@example.invalid".to_owned());
     invalid.credential_state = CredentialState::Invalid;
     let mut disabled = account("acct_disabled", "user-disabled");
@@ -850,6 +853,33 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
             .map(|item| item.account.id.as_str())
             .collect::<Vec<_>>(),
         ["acct_charlie", "acct_beta"]
+    );
+
+    let name_page = store
+        .list_accounts(
+            AccountListQuery {
+                page: 1,
+                page_size: PageSize::new(4).expect("page size"),
+                provider_kind: None,
+                group_filter: None,
+                search: None,
+                status: None,
+                sort: Some(AccountSort {
+                    field: AccountSortField::Name,
+                    direction: SortDirection::Desc,
+                }),
+            },
+            Default::default(),
+        )
+        .await
+        .expect("sort accounts by display name");
+    assert_eq!(
+        name_page
+            .items
+            .iter()
+            .map(|item| item.account.id.as_str())
+            .collect::<Vec<_>>(),
+        ["acct_alpha", "acct_charlie", "acct_beta", "acct_invalid"]
     );
 
     let last_used_page = store
@@ -1115,36 +1145,57 @@ async fn terminal_admin_quota_window_usage_prefers_provider_total_and_falls_back
     .await
     .expect("separate provider total from fallback components");
 
-    let mut usage = admin_account_store(&database.pool)
-        .load_account_usage_by_windows(&[
-            AccountUsageWindowQuery {
-                account_id: "acct_quota_window".to_owned(),
-                key: "short".to_owned(),
-                range: TimeRange {
-                    start: now - TimeDelta::hours(1),
-                    end: now + TimeDelta::minutes(1),
-                },
-            },
-            AccountUsageWindowQuery {
-                account_id: "acct_quota_window".to_owned(),
-                key: "long".to_owned(),
-                range: TimeRange {
-                    start: now - TimeDelta::hours(7),
-                    end: now + TimeDelta::minutes(1),
-                },
-            },
-        ])
+    let short = TimeRange {
+        start: now - TimeDelta::hours(5),
+        end: now + TimeDelta::minutes(1),
+    };
+    let week = TimeRange {
+        start: now - TimeDelta::weeks(1),
+        end: short.end,
+    };
+    let query = |key: &str, range: TimeRange, models| AccountUsageWindowQuery {
+        account_id: "acct_quota_window".to_owned(),
+        key: key.to_owned(),
+        range,
+        models,
+    };
+    let older = Some(["gpt-window-older".to_owned()].into());
+    let windows = [
+        query("short", short, None),
+        query("long", week, None),
+        query("model-short", short, older.clone()),
+        query("model-week", week, older),
+    ];
+    let store = admin_account_store(&database.pool);
+    let usage = store.load_account_usage_by_windows(&windows).await.unwrap();
+    for (key, requests, tokens) in [("model-short", 0, 0), ("model-week", 1, 20)] {
+        let result = usage.iter().find(|result| result.key == key).unwrap();
+        assert_eq!(
+            (result.usage.request_count, result.usage.total_tokens),
+            (requests, Some(tokens))
+        );
+    }
+    let error = store
+        .load_quota_forecast_history(&windows[3])
         .await
-        .expect("load quota window usage");
-    usage.sort_by(|left, right| left.key.cmp(&right.key));
-
-    assert_eq!(usage[0].key, "long");
-    assert_eq!(usage[0].usage.total_tokens, Some(720));
-    assert_eq!(usage[0].usage.models.len(), 2);
+        .unwrap_err();
     assert_eq!(
-        usage[0]
-            .usage
-            .models
+        error.kind(),
+        gateway_admin::ports::store::AdminStoreErrorKind::Invalid
+    );
+    super::drain_analytics(&database.pool).await;
+    assert_eq!(
+        store.load_account_usage_by_windows(&windows).await.unwrap(),
+        usage
+    );
+    let account_usage = |key: &str| &usage.iter().find(|result| result.key == key).unwrap().usage;
+    let long = account_usage("long");
+    let short = account_usage("short");
+
+    assert_eq!(long.total_tokens, Some(720));
+    assert_eq!(long.models.len(), 2);
+    assert_eq!(
+        long.models
             .iter()
             .map(|model| (model.model.as_str(), model.total_tokens))
             .collect::<Vec<_>>(),
@@ -1153,19 +1204,18 @@ async fn terminal_admin_quota_window_usage_prefers_provider_total_and_falls_back
             ("gpt-window-recent", Some(700)),
         ],
     );
-    assert_eq!(usage[0].usage.costs.len(), 1);
-    assert_eq!(usage[0].usage.costs[0].currency, "USD");
-    assert_eq!(usage[0].usage.costs[0].amount.as_str(), "3.75");
-    assert_eq!(usage[0].usage.models[0].costs[0].amount.as_str(), "2.5");
-    assert_eq!(usage[0].usage.models[1].costs[0].amount.as_str(), "1.25");
-    assert_eq!(usage[1].key, "short");
-    assert_eq!(usage[1].usage.total_tokens, Some(700));
-    assert_eq!(usage[1].usage.costs.len(), 1);
-    assert_eq!(usage[1].usage.costs[0].currency, "USD");
-    assert_eq!(usage[1].usage.costs[0].amount.as_str(), "1.25");
-    assert_eq!(usage[1].usage.models.len(), 1);
-    assert_eq!(usage[1].usage.models[0].model, "gpt-window-recent");
-    assert_eq!(usage[1].usage.models[0].total_tokens, Some(700));
+    assert_eq!(long.costs.len(), 1);
+    assert_eq!(long.costs[0].currency, "USD");
+    assert_eq!(long.costs[0].amount.as_str(), "3.75");
+    assert_eq!(long.models[0].costs[0].amount.as_str(), "2.5");
+    assert_eq!(long.models[1].costs[0].amount.as_str(), "1.25");
+    assert_eq!(short.total_tokens, Some(700));
+    assert_eq!(short.costs.len(), 1);
+    assert_eq!(short.costs[0].currency, "USD");
+    assert_eq!(short.costs[0].amount.as_str(), "1.25");
+    assert_eq!(short.models.len(), 1);
+    assert_eq!(short.models[0].model, "gpt-window-recent");
+    assert_eq!(short.models[0].total_tokens, Some(700));
 
     database.close().await;
 }
@@ -1224,6 +1274,7 @@ async fn terminal_admin_quota_window_usage_should_include_only_statusless_websoc
 
     let usage = admin_account_store(&database.pool)
         .load_account_usage_by_windows(&[AccountUsageWindowQuery {
+            models: None,
             account_id: "acct_quota_window_websocket".to_owned(),
             key: "statusless".to_owned(),
             range: TimeRange {
@@ -1266,6 +1317,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
     let result = store
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 name: None,
                 notes: None,
                 codex_only: None,
@@ -1336,6 +1388,13 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
     let Some(database) = TestDatabase::create("account_proxy").await else {
         return;
     };
+    sqlx::query(
+        "insert into outbound_proxies (id, name, proxy_url) values ('proxy_next', 'Next', $1)",
+    )
+    .bind("socks5h://next:new-secret@127.0.0.1:1080")
+    .execute(&database.pool)
+    .await
+    .unwrap();
     let repository = PgProviderAccountRepository::new(database.pool.clone());
     let mut seed = account("acct_proxy", "proxy-user");
     seed.outbound_proxy = Some(
@@ -1349,6 +1408,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
         request_id: "proxy-edit".to_owned(),
     };
     let command = UpdateAccount {
+        platform_icon: None,
         name: None,
         notes: None,
         codex_only: None,
@@ -1374,11 +1434,8 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
     store
         .update_account(
             UpdateAccount {
-                outbound_proxy: Some(gateway_admin::model::proxies::AccountProxySelection::Url(
-                    gateway_core::account::OutboundProxy::parse(
-                        "socks5h://next:new-secret@127.0.0.1:1080",
-                    )
-                    .unwrap(),
+                outbound_proxy: Some(gateway_admin::model::proxies::AccountProxySelection::Saved(
+                    "proxy_next".to_owned(),
                 )),
                 ..command.clone()
             },
@@ -1431,6 +1488,7 @@ async fn account_rename_preserves_facts_and_is_searchable() {
     };
     let command = UpdateAccount {
         codex_only: None,
+        platform_icon: None,
         account_id: "acct_rename".to_owned(),
         name: Some("  研发团队  ".to_owned()),
         notes: None,
@@ -1538,6 +1596,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
         request_id: "notes-edit".to_owned(),
     };
     let command = UpdateAccount {
+        platform_icon: None,
         name: None,
         account_id: "acct_notes".to_owned(),
         notes: Some("  团队备用\n下月续费  ".to_owned()),
@@ -1623,6 +1682,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
             },
             accounts: vec![account("acct_notes", "notes-user")],
             settings: Some(gateway_admin::model::accounts::AccountImportSettings {
+                platform_icon: None,
                 name: None,
                 notes: None,
                 codex_only: None,
@@ -1695,6 +1755,7 @@ async fn invalid_account_notes_roll_back_scheduling_revision_and_audit() {
     let result = admin_account_store(&database.pool)
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 name: None,
                 account_id: "acct_notes".to_owned(),
                 notes: Some("备".repeat(501)),
@@ -2202,6 +2263,7 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
                 )
                 .unwrap(),
                 settings: Some(gateway_admin::model::accounts::AccountImportSettings {
+                    platform_icon: None,
                     name: None,
                     notes: Some("  OAuth 新建备注  ".to_owned()),
                     codex_only: None,
@@ -2740,6 +2802,7 @@ async fn provider_account_admin_mutations_are_scoped_audited_and_atomic() {
 
     let revision = repository
         .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
+            platform_icon: None,
             pauses: Default::default(),
             quota_settings: None,
             auto_use_quota_credits: None,
@@ -2813,6 +2876,7 @@ async fn credential_rotation_and_settings_share_one_transaction() {
     .await
     .expect("seed group");
     let settings = UpdateAccount {
+        platform_icon: None,
         name: Some("  团队新名称  ".to_owned()),
         account_id: ACCOUNT_ID.to_owned(),
         notes: Some("统一保存".to_owned()),
@@ -3097,7 +3161,8 @@ async fn quota_exhaustion_survives_rotation_only_for_the_same_upstream_identity(
         .apply_quota_access(QuotaAccessChange {
             account_id: ProviderAccountId::new("acct_rotation_quota").expect("account ID"),
             expected_revision: CredentialRevision::new(1).expect("credential revision"),
-            state: QuotaState::exhausted(QuotaEvidence::ProviderDenied, observed_at, None),
+            state: QuotaState::exhausted(QuotaEvidence::UsageLimitReached, observed_at, None)
+                .with_limit_window_minutes(Some(10080)),
         })
         .await
         .expect("persist quota exhaustion");
@@ -3118,13 +3183,13 @@ async fn quota_exhaustion_survives_rotation_only_for_the_same_upstream_identity(
         .await
         .expect("rotate exhausted account credential");
 
-    let quota_access_state: String =
-        sqlx::query_scalar("select quota_access_state from provider_accounts where id = $1")
-            .bind("acct_rotation_quota")
-            .fetch_one(&database.pool)
-            .await
-            .expect("load exhausted account after credential rotation");
-    assert_eq!(quota_access_state, "exhausted".to_owned());
+    let current = repository
+        .get_account(&ProviderAccountId::new("acct_rotation_quota").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(current.quota().is_exhausted());
+    assert_eq!(current.quota().limit_window_minutes(), Some(10080));
 
     repository
         .rotate_provider_account(RotateProviderAccount {
@@ -3420,6 +3485,7 @@ fn credential_update(account_id: &str, revision: u64, marker: &str) -> ProviderC
     ProviderCredentialUpdate {
         preserve_profile: false,
         preserve_credential_state: false,
+        preserve_access_token_expiry: false,
         account_id: account_id.to_owned(),
         expected_revision: Revision::new(revision).expect("credential revision"),
         provider_credentials_json: credential_json(marker),
@@ -3568,6 +3634,13 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
     let Some(database) = TestDatabase::create("review_proxy_refresh").await else {
         return;
     };
+    sqlx::query(
+        "insert into outbound_proxies (id, name, proxy_url) values ('proxy_next', 'Next', $1)",
+    )
+    .bind("http://127.0.0.1:18080")
+    .execute(&database.pool)
+    .await
+    .unwrap();
     let repository = PgProviderAccountRepository::new(database.pool.clone());
     let id = ProviderAccountId::new("acct_review_proxy").unwrap();
     let mut seed = account(id.as_str(), "review-proxy-user");
@@ -3592,6 +3665,7 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
     admin_account_store(&database.pool)
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 name: None,
                 notes: None,
                 codex_only: None,
@@ -3601,8 +3675,8 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
                 concurrency_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 group_ids: vec![],
-                outbound_proxy: Some(gateway_admin::model::proxies::AccountProxySelection::Url(
-                    gateway_core::account::OutboundProxy::parse("http://127.0.0.1:18080").unwrap(),
+                outbound_proxy: Some(gateway_admin::model::proxies::AccountProxySelection::Saved(
+                    "proxy_next".to_owned(),
                 )),
             },
             &MutationContext {
@@ -3652,6 +3726,7 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
     .await
     .expect("seed group");
     let settings = AccountImportSettings {
+        platform_icon: Some("DeepSeek".to_owned()),
         name: None,
         notes: Some("  批量新建\n团队备用  ".to_owned()),
         codex_only: None,
@@ -3679,14 +3754,14 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         .expect("import with settings");
     assert_eq!(result.config_revision.get(), 2);
     for id in ["acct_new_settings", "acct_existing_settings"] {
-        let row: (bool, Option<i64>, i16) = sqlx::query_as(
-            "select enabled, concurrency_limit, weight from provider_accounts where id = $1",
+        let row: (bool, Option<i64>, i16, Option<String>) = sqlx::query_as(
+            "select enabled, concurrency_limit, weight, platform_icon from provider_accounts where id = $1",
         )
         .bind(id)
         .fetch_one(&database.pool)
         .await
         .expect("saved settings");
-        assert_eq!(row, (false, Some(3), 7));
+        assert_eq!(row, (false, Some(3), 7, Some("DeepSeek".to_owned())));
         assert_eq!(account_group_ids(&database.pool, id).await, [GROUP_ID]);
         assert_eq!(
             repository
@@ -3713,6 +3788,7 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         },
         AccountImportSettings {
             notes: Some("备".repeat(501)),
+            platform_icon: Some("Gemini".to_owned()),
             ..settings
         },
     ] {
@@ -3750,6 +3826,16 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         assert_eq!(
             account_group_ids(&database.pool, "acct_existing_settings").await,
             [GROUP_ID]
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<String>>(
+                "select platform_icon from provider_accounts where id = 'acct_existing_settings'"
+            )
+            .fetch_one(&database.pool)
+            .await
+            .unwrap()
+            .as_deref(),
+            Some("DeepSeek")
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
@@ -3875,6 +3961,7 @@ async fn connection_configuration_update_preserves_credential_health() {
     let mut credential = credential_update(ID, 1, "same-secret");
     credential.preserve_credential_state = true;
     credential.preserve_profile = true;
+    credential.preserve_access_token_expiry = true;
     repository
         .rotate_provider_account(RotateProviderAccount {
             scope: ProviderAccountAdminScope {
@@ -3898,6 +3985,7 @@ async fn connection_configuration_update_preserves_credential_health() {
         "name",
         "credential_state",
         "credential_observed_at",
+        "access_token_expires_at",
         "last_error_reason",
         "last_error_message",
     ] {

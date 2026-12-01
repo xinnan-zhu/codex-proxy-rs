@@ -662,7 +662,7 @@ impl ModelRequestRepository for PgExecutionStore {
                    'continuation', coalesce(request_observation_json -> 'continuation', '{}'::jsonb)
                      || ($31::jsonb -> 'continuation'))
              where id = $1 and outcome = 'running'
-             returning id, client_api_key_ref, continuation_affinity_hash,
+             returning id, client_api_key_ref, continuation_affinity_hash, request_kind,
                        continuation_requested, provider_kind, upstream_transport,
                        outcome, started_at, completed_at
            ), recovery_target as (
@@ -670,11 +670,12 @@ impl ModelRequestRepository for PgExecutionStore {
              from model_requests prior
              cross join finalized current
              where not current.continuation_requested
+               and current.request_kind is distinct from 'prewarm'
                and current.continuation_affinity_hash is not null
                and prior.client_api_key_ref = current.client_api_key_ref
                and prior.continuation_affinity_hash = current.continuation_affinity_hash
                and prior.continuation_requested
-               and prior.outcome = 'failed'
+               and prior.outcome in ('failed', 'incomplete')
                and prior.error_kind = 'continuation_recovery_required'
                and prior.recovered_at is null
                and current.started_at >= prior.completed_at
@@ -1262,6 +1263,8 @@ fn new_model_request_row(request: CoreNewModelRequest) -> NewModelRequest {
     let (routing_scope, routing_group_refs, routing_group_names_snapshot) =
         routing_snapshot_row(&request.routing);
     NewModelRequest {
+        codex_client: None,
+
         id: request.id.as_str().to_owned(),
         client_api_key_name_snapshot: request.client_api_key_name_snapshot,
         client_api_key_ref: request.client_api_key_ref.as_str().to_owned(),

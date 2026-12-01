@@ -1,13 +1,14 @@
 import type { RequestOptions } from '../../request'
 import type { RequestLocation, RequestLocationDetection } from '../../types/location'
+import type { ProviderRequestProfiles, ProviderRequestProfileUpdates } from '../../types/request-profile'
 import type { CodexPrivacyPolicy } from './privacy'
-import type { ClientProfileSelection, ProviderRequestProfiles, ProviderRequestProfileUpdates, XaiClientProfileSelection } from './profiles'
 import type { AccountErrorProtection } from './protection'
 import request from '../../request'
 
 export * from './backups'
 export * from './pricing'
 export * from './privacy'
+export * from './profiles'
 export * from './protection'
 export * from './system'
 
@@ -39,17 +40,56 @@ export interface SmartSchedulingConfig {
   resetWindowWeights: ResetWindowWeights
 }
 
+export type OpenAiRequestCountry
+  = | { mode: 'default' | 'passthrough' | 'follow_location' }
+    | { mode: 'custom', country: string }
+
+export interface OpenAiWebSocketPoolSettings {
+  maxAgeMs: number
+  maxConnecting: number
+  fastPathBudgetMs: number
+  idleTimeoutMs: number
+  streamIdleTimeoutMs: number
+}
+
+export interface PromptRewriteRule {
+  name: string
+  providers: string[]
+  matchMode: 'prefix' | 'regex'
+  pattern: string
+  replacement: string
+}
+
+export interface PromptRewritePreviewResult {
+  matched: boolean
+  output: string
+}
+
+export function previewPromptRewrite(rule: PromptRewriteRule, text: string, options: RequestOptions = {}) {
+  return request<PromptRewritePreviewResult>({
+    url: '/api/admin/settings/prompt-rewrite/preview',
+    method: 'POST',
+    data: { rule, text },
+    ...options,
+  })
+}
+
 export interface RuntimeSettings {
+  openaiWebsocketPool: OpenAiWebSocketPoolSettings
   configRevision: number
   smartScheduling: SmartSchedulingConfig
   smartSchedulingDefaults: SmartSchedulingConfig
   quotaResetWindowWeights: ResetWindowWeights
   quotaResetWindowWeightsDefaults: ResetWindowWeights
   providerRequestProfiles: ProviderRequestProfiles
-  openaiClientProfile: ClientProfileSelection | null
-  xaiClientProfile: XaiClientProfileSelection | null
 
   codexPrivacyPolicy: CodexPrivacyPolicy
+  openaiRequestSettings: {
+    requestCountry: OpenAiRequestCountry
+    oauthGuardianReviewModel: boolean
+    residency: string | null
+    accountRoutingOverride: string | null
+  }
   requestLocationEnabled: boolean
   requestLocation: RequestLocation
   modelMappings: Record<string, string>
@@ -57,9 +97,9 @@ export interface RuntimeSettings {
   refreshConcurrency: number
   maxConcurrentPerAccount: number
   openaiGuardianReservedConcurrency: number
-  openaiAccountAffinity: AccountAffinity
+  accountAffinity: AccountAffinity
   maxAccountRotations: number
-  openaiSessionAffinityTtlHours: number
+  sessionAffinityTtlHours: number
   maxWaitingPerKey: number
   maxWaitingPerAccount: number
   keyQueueTimeoutSeconds: number
@@ -73,6 +113,7 @@ export interface RuntimeSettings {
   usageRetentionDays: number
   opsEventRetentionDays: number
   auditRetentionDays: number
+  promptRewriteRules: PromptRewriteRule[]
   accountErrorProtection: AccountErrorProtection
   accountWarmupEnabled: boolean
   accountWarmupCron: string
@@ -126,7 +167,7 @@ export function getSettings(options: RequestOptions = {}) {
   })
 }
 
-type UpdateSettingsParam = Omit<RuntimeSettings, 'updatedAt' | 'updatedAtDisplay' | 'smartSchedulingDefaults' | 'quotaResetWindowWeightsDefaults' | 'openaiClientProfile' | 'xaiClientProfile' | 'providerRequestProfiles'> & {
+type UpdateSettingsParam = Omit<RuntimeSettings, 'updatedAt' | 'updatedAtDisplay' | 'smartSchedulingDefaults' | 'quotaResetWindowWeightsDefaults' | 'providerRequestProfiles'> & {
   providerRequestProfiles: ProviderRequestProfileUpdates
 }
 

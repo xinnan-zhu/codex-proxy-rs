@@ -34,9 +34,7 @@ impl Default for RequestLocation {
 
 impl RequestLocation {
     pub fn validate(&self) -> Result<(), InvalidRequestLocation> {
-        if self.country.len() != 2 || !self.country.bytes().all(|byte| byte.is_ascii_uppercase()) {
-            return Err(InvalidRequestLocation::Country);
-        }
+        validate_country(&self.country)?;
         for (value, error) in [
             (&self.region, InvalidRequestLocation::Region),
             (&self.city, InvalidRequestLocation::City),
@@ -57,5 +55,13 @@ impl RequestLocation {
         self.region = self.region.trim().to_owned();
         self.city = self.city.trim().to_owned();
         Ok(self)
+    }
+}
+
+pub(crate) fn validate_country(country: &str) -> Result<(), InvalidRequestLocation> {
+    if country.len() == 2 && country.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        Ok(())
+    } else {
+        Err(InvalidRequestLocation::Country)
     }
 }

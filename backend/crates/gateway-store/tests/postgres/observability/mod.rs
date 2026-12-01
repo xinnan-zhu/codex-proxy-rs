@@ -175,7 +175,7 @@ async fn usage_error_origins_agree_for_saved_errors_without_failure_status() {
                 .list_usage_records(UsageRecordQuery {
                     range,
                     filter: UsageRecordFilter::default(),
-                    status: admin_observability::UsageRecordStatus::All,
+                    status: admin_observability::UsageRecordStatus::Error(Some(origin)),
                     current_page: 1,
                     page_size: ObservabilityPageSize::new(10).unwrap(),
                 })
@@ -222,6 +222,11 @@ async fn usage_error_origins_preserve_saved_failure_and_connection_boundaries() 
     for (kind, reason, continuation, status, origin) in [
         ("internal_error", None, None, None, Proxy),
         ("internal_error", None, None, Some(503_i32), Upstream),
+        ("account_pool_quota_exhausted", None, None, None, Proxy),
+        ("key_rate_limited", None, None, None, Proxy),
+        ("key_concurrency_limited", None, None, None, Proxy),
+        ("quota_exhausted", None, None, Some(429), Upstream),
+        ("rate_limited", None, None, None, Unknown),
         ("message_too_big", None, None, None, Upstream),
         (
             "continuation_recovery_required",
@@ -282,7 +287,7 @@ async fn usage_error_origins_preserve_saved_failure_and_connection_boundaries() 
             .list_usage_records(UsageRecordQuery {
                 range,
                 filter: UsageRecordFilter::default(),
-                status: admin_observability::UsageRecordStatus::All,
+                status: admin_observability::UsageRecordStatus::Error(Some(origin)),
                 current_page: 1,
                 page_size: ObservabilityPageSize::new(10).unwrap(),
             })
@@ -1011,10 +1016,10 @@ async fn usage_account_filter_matches_only_historical_names_and_emails() {
     let repo = observability_repository(&database.pool);
     for (status, search, page, total, expected_id) in [
         (Success, r"_%\", 1, 1, Some("req_observe_success")),
-        (Error, "team", 1, 1, Some("req_observe_failed")),
+        (Error(None), "team", 1, 1, Some("req_observe_failed")),
         (All, "alice", 1, 2, Some("req_observe_failed")),
         (All, "alice", 2, 2, Some("req_observe_success")),
-        (Error, "@example", 1, 0, None),
+        (Error(None), "@example", 1, 0, None),
         (All, "ALICE", 1, 0, None),
         (All, "alice%ops", 1, 0, None),
         (All, "public-model", 1, 0, None),
@@ -2550,7 +2555,11 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
         .expect("admin diagnostics")
         .items;
     assert_eq!(diagnostics[0].key, "acct_observe");
-    assert_eq!(diagnostics[0].name, "account@example.invalid");
+    assert_eq!(diagnostics[0].name, "primary");
+    assert_eq!(
+        diagnostics[0].account_email.as_deref(),
+        Some("account@example.invalid")
+    );
     assert_eq!(diagnostics[0].cost_coverage.provider_reported_count, 1);
     assert_eq!(diagnostics[0].costs[0].amount.as_str(), "1.25");
 
@@ -3078,7 +3087,11 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
         .expect("usage diagnostics")
         .items;
     assert_eq!(diagnostics[0].key, "acct_observe");
-    assert_eq!(diagnostics[0].name, "account@example.invalid");
+    assert_eq!(diagnostics[0].name, "primary");
+    assert_eq!(
+        diagnostics[0].account_email.as_deref(),
+        Some("account@example.invalid")
+    );
     assert_eq!(diagnostics[0].request_count, 3);
     assert_eq!(diagnostics[0].success_count, 2);
     assert_eq!(diagnostics[0].failure_count, 1);

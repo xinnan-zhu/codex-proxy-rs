@@ -60,7 +60,8 @@
       "total": "总耗时"
     },
     "performance": {
-      "ttftHelp": "TTFT：首个 Token 耗时",
+      "upstreamRateHelp": "输出 Token ÷ 上游响应耗时，输出包含推理 Token",
+      "localRateHelp": "≈ 为本地平均速率：输出 Token ÷ 请求总耗时，包含等待、重试和网络耗时",
       "concurrency": "并发",
       "averageConcurrency": "平均并发",
       "peakConcurrency": "峰值并发",
@@ -84,6 +85,8 @@
     "filters": {
       "modelPlaceholder": "按模型筛选",
       "error": "错误",
+      "errorSource": "错误来源",
+      "allSources": "全部来源",
       "requestDetailType": "请求明细类型",
       "label": "使用记录筛选与操作",
       "refreshUsageHistory": "刷新使用记录",
@@ -100,7 +103,6 @@
       "enterToken": "普通输入 Token",
       "outputToken": "输出 Token",
       "cacheReadTokens": "缓存读取 Token",
-      "cacheWriteTokens": "缓存写入 Token",
       "reasoningToken": "推理 Token",
       "tokenDetails": "Token 明细",
       "viewTokenDetails": "查看 Token 明细",
@@ -110,7 +112,6 @@
       "model": "模型",
       "reasoningEffort": "推理强度",
       "endpoint": "端点",
-      "upstream": "上游",
       "cost": "费用",
       "latency": "延迟",
       "time": "时间",
@@ -127,7 +128,6 @@
     "stable": "稳定",
     "future": "未来",
     "status": {
-      "mappedModel": "网关映射后发送给上游的模型：{secondary}",
       "firstOutputWaiting": "首个输出等待",
       "reasoningToText": "推理到正文",
       "firstOneIsOutputToText": "首个输出到正文",
@@ -146,8 +146,7 @@
       "upstreamPerformance": "上游性能",
       "requestObservation": "请求观测",
       "transport": "传输观测",
-      "cancelled": "已取消",
-      "requestedModel": "请求模型：{model}"
+      "cancelled": "已取消"
     },
     "balanceUnavailable": "未提供余额",
     "quota": "额度",
@@ -232,14 +231,11 @@
       "groupBy": "按{resultDimensionLabel}聚合",
       "diagnosticDimension": "诊断维度",
       "noDiagnosticDataYet": "暂无诊断数据",
-      "successful": "成功 {count}",
-      "retryRate": "重试率 {rate}",
       "retries": "重试 {count}",
       "loading": "正在加载诊断数据",
       "empty": "当前范围暂无诊断数据",
       "download": "下载",
-      "errors": "错误 {count} 次",
-      "errorRate": "错误率 {rate}"
+      "errors": "错误 {count} 次"
     },
     "cost": {
       "savings": "节省",
@@ -252,23 +248,25 @@
       "costEfficiency": "成本效率",
       "description": "费用、缓存节省与服务层溢价",
       "costView": "成本视图",
-      "tierPremium": "层级溢价",
       "perSuccessfulRequest": "每次成功请求",
-      "costCoverage": "费用覆盖",
       "loading": "正在加载费用数据",
       "empty": "当前范围暂无费用或缓存节省数据",
       "premium": "溢价",
-      "coverage": "覆盖率",
-      "perSuccessfulRequestHelp": "每次成功请求的费用"
+      "coverage": "覆盖率"
     },
     "error": {
       "noDetails": "未记录具体错误消息",
+      "noAvailableProvider": "此请求没有可用的上游服务",
+      "requestLimited": "请求受限",
+      "upstreamCapacityUnavailable": "上游模型容量不足",
+      "upstreamConnectionClosed": "上游连接已关闭",
+      "queueTimeout": "请求排队超时",
+      "queueFull": "请求队列已满",
       "platform": "平台",
       "requestModel": "请求模型",
       "upstreamModel": "上游模型",
       "clientTransfer": "客户端传输",
       "upstreamTransport": "上游传输",
-      "clientStatusCode": "客户端状态码",
       "upstreamStatusCode": "上游状态码",
       "requestId": "请求 ID",
       "upstreamRequestId": "上游请求 ID",
@@ -373,7 +371,6 @@
     "transportDirection": "上游 {upstream} · 接入 {client}",
     "fork": {
       "efficiency": "每 $1 可跑 {tokens}M Token",
-      "estimated": "（估算）",
       "throughputEstimate": "含 {count} 次网关估算：缺少上游计时的请求按网关总耗时计算",
       "allModels": "全部模型",
       "filterModel": "按模型筛选"

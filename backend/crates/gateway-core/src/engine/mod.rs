@@ -10,12 +10,13 @@ pub mod continuation;
 pub mod coordinator;
 pub mod execution;
 pub mod extensions;
-mod image_generation;
+mod group_permissions;
 pub mod middleware;
 pub mod nested;
 pub mod observation;
 pub mod policy;
 pub mod probe;
+mod prompt_rewrite;
 pub mod provider;
 pub mod response_control;
 pub mod upstream_adapter;
@@ -252,6 +253,13 @@ impl ProviderAccountStateOwner {
     }
 }
 
+/// 只能由客户端携带完整历史恢复的换号原因
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientReplayTrigger {
+    UpstreamCapacity,
+    AccountQueueTimeout,
+}
+
 /// 当前 attempt 对 previous-response 的唯一处理方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContinuationAttempt {
@@ -269,7 +277,7 @@ pub enum ContinuationAttempt {
     /// 该枚举本身不证明客户端 input 完整，也不授权 Provider 清除 previous-response
     ReplayAny,
     /// 仅迁移账号绑定，随后要求客户端携带完整历史重放；不得发送当前增量输入
-    RotateForClientReplay,
+    RotateForClientReplay(ClientReplayTrigger),
 }
 
 impl ContinuationAttempt {
@@ -280,7 +288,32 @@ impl ContinuationAttempt {
             Self::Native => "native",
             Self::ReplayOwner => "replay_owner",
             Self::ReplayAny => "replay_any",
-            Self::RotateForClientReplay => "rotate_for_client_replay",
+            Self::RotateForClientReplay(_) => "rotate_for_client_replay",
+        }
+    }
+}
+
+/// 插件模型绑定使用同一组 Key、分组、调用链与模型事实。
+#[derive(Clone, Copy)]
+pub struct ModelRouteScope<'a> {
+    pub client_api_key: &'a crate::policy::ClientApiKeyId,
+    pub account_groups: &'a [crate::routing::AccountGroupId],
+    pub extensions: &'a extensions::ExtensionCallScope,
+    pub model: &'a str,
+}
+
+impl<'a> ModelRouteScope<'a> {
+    fn for_attempt(
+        context: &'a AttemptContext,
+        upstream: &'a crate::routing::UpstreamModelId,
+    ) -> Self {
+        Self {
+            client_api_key: context.client_api_key_ref(),
+            account_groups: context.account_group_ids(),
+            extensions: context.extension_scope(),
+            model: context
+                .requested_model()
+                .map_or(upstream.as_str(), |model| model.as_str()),
         }
     }
 }
@@ -292,9 +325,12 @@ pub struct RequestAttemptContext {
     request_body_limit: Option<usize>,
     lease_metadata: Option<Arc<crate::provider_ports::ProviderLeaseMetadata>>,
     response_control: Option<response_control::ResponseControl>,
+    prompt_rewrite_rules: Option<Arc<crate::settings::prompt_rewrite::ProviderPromptRules>>,
     pricing: Arc<crate::metering::PricingOverrides>,
     request_profile: Option<crate::account::OpaqueProviderData>,
     fast_mode: FastMode,
+    openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
+    openai_request_settings: crate::settings::OpenAiRequestSettings,
     request_location: Option<crate::account::RequestLocation>,
     privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
     request_id: ModelRequestId,
@@ -364,6 +400,15 @@ impl RequestAttemptContext {
     }
 
     #[must_use]
+    pub fn with_prompt_rewrite_rules(
+        mut self,
+        rules: Option<Arc<crate::settings::prompt_rewrite::ProviderPromptRules>>,
+    ) -> Self {
+        self.prompt_rewrite_rules = rules;
+        self
+    }
+
+    #[must_use]
     pub fn with_pricing(mut self, pricing: Arc<crate::metering::PricingOverrides>) -> Self {
         self.pricing = pricing;
         self
@@ -390,6 +435,24 @@ impl RequestAttemptContext {
         privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
     ) -> Self {
         self.privacy = privacy;
+        self
+    }
+
+    #[must_use]
+    pub fn with_openai_websocket_pool(
+        mut self,
+        settings: crate::settings::OpenAiWebSocketPoolSettings,
+    ) -> Self {
+        self.openai_websocket_pool = settings;
+        self
+    }
+
+    #[must_use]
+    pub fn with_openai_request_settings(
+        mut self,
+        settings: crate::settings::OpenAiRequestSettings,
+    ) -> Self {
+        self.openai_request_settings = settings;
         self
     }
 
@@ -422,8 +485,11 @@ impl RequestAttemptContext {
             request_id,
             client_api_key_ref,
             request_profile: None,
+            prompt_rewrite_rules: None,
             pricing: Arc::default(),
             fast_mode: FastMode::Default,
+            openai_websocket_pool: Default::default(),
+            openai_request_settings: Default::default(),
             request_location: None,
             codex_client: None,
             privacy: None,
@@ -613,11 +679,11 @@ impl AttemptContext {
                     .map(|owner| owner.account()),
                 ContinuationAttempt::None
                 | ContinuationAttempt::ReplayAny
-                | ContinuationAttempt::RotateForClientReplay => None,
+                | ContinuationAttempt::RotateForClientReplay(_) => None,
             });
         self.request.upstream_adapters.as_ref().map_or(
             Ok(upstream_adapter::UpstreamAdapterSelection::Native),
-            |plan| plan.select(self, provider, model, account),
+            |plan| plan.select(ModelRouteScope::for_attempt(self, model), provider, account),
         )
     }
 
@@ -632,7 +698,11 @@ impl AttemptContext {
             .upstream_adapters
             .as_ref()
             .map_or(Ok(None), |plan| {
-                match plan.select(self, provider, model, Some(account))? {
+                match plan.select(
+                    ModelRouteScope::for_attempt(self, model),
+                    provider,
+                    Some(account),
+                )? {
                     upstream_adapter::UpstreamAdapterSelection::Native => Ok(None),
                     upstream_adapter::UpstreamAdapterSelection::Adapter(adapter) => {
                         Ok(Some(adapter))
@@ -653,6 +723,11 @@ impl AttemptContext {
     #[must_use]
     pub const fn client_transport(&self) -> execution::ClientTransport {
         self.request.client_transport
+    }
+
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        self.request.endpoint()
     }
 
     /// 原生响应可交付可替换前导事件；中间件可能改变其输出语义
@@ -696,6 +771,16 @@ impl AttemptContext {
     #[must_use]
     pub const fn codex_client(&self) -> Option<crate::policy::CodexClientKind> {
         self.request.codex_client
+    }
+
+    #[must_use]
+    pub const fn openai_websocket_pool(&self) -> &crate::settings::OpenAiWebSocketPoolSettings {
+        &self.request.openai_websocket_pool
+    }
+
+    #[must_use]
+    pub const fn openai_request_settings(&self) -> &crate::settings::OpenAiRequestSettings {
+        &self.request.openai_request_settings
     }
 
     /// 当前 attempt 的诊断关联；克隆后可传给后台 transport 任务
@@ -777,6 +862,21 @@ impl AttemptContext {
         self.request.extension_scope()
     }
 
+    /// 计数由 Provider 解开入站封套后在现有正文上应用同一份规则
+    pub fn rewrite_count_prompt(
+        &self,
+        protocol: &str,
+        body: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+        if let Some(rules) = &self.request.prompt_rewrite_rules
+            && let Some(edit) = gateway_protocol::prompt_rewrite::plan(protocol, body, |text| {
+                rules.replace_prefix(text)
+            })
+        {
+            edit.apply(body);
+        }
+    }
+
     /// 在已选账号并持有其 lease 后，以 owned terminal 执行本次 retry 的中间件链
     ///
     /// terminal 返回的 stream 仍须保持 cold；中间件不能取得 credential、发送状态、
@@ -790,24 +890,26 @@ impl AttemptContext {
         terminal: provider::ProviderMiddlewareTerminal,
     ) -> Result<provider::ProviderStream, ProviderError> {
         // 入口已校验原请求，此处复查中间件最终提交的 operation，每次重试均生效
-        let terminal: provider::ProviderMiddlewareTerminal = if self
+        let terminal: provider::ProviderMiddlewareTerminal = if let Some(scope) = self
             .account_scope()
-            .is_some_and(|scope| !scope.allows_image_generation())
+            .filter(|scope| !scope.allows_image_generation() || !scope.allows_subagents())
         {
+            let scope = Arc::clone(scope);
             Box::new(move |operation, headers| {
                 Box::pin(async move {
-                    image_generation::check_image_generation(false, &operation).map_err(|_| {
-                        ProviderError::new(
-                            ProviderErrorKind::RequestPolicyDenied,
-                            UpstreamSendState::NotSent,
-                        )
-                        .with_retry_prohibited()
-                    })?;
+                    group_permissions::check_group_permissions(&scope, &operation, &headers)
+                        .map_err(ProviderError::group_feature_denied)?;
                     terminal(operation, headers).await
                 })
             })
         } else {
             terminal
+        };
+        let terminal = match (&operation, &self.request.prompt_rewrite_rules) {
+            (crate::operation::Operation::Generate(_), Some(rules)) => {
+                prompt_rewrite::wrap(terminal, rules)
+            }
+            _ => terminal,
         };
         // 保护观察真正的 Provider terminal，先于 attempt 中间件的响应改写
         let terminal: provider::ProviderMiddlewareTerminal =

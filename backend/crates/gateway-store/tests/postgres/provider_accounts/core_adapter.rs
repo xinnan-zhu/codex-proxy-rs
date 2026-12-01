@@ -3,6 +3,56 @@
 use super::*;
 
 #[tokio::test]
+async fn quota_activity_uses_successful_generation_completion_after_each_snapshot() {
+    use gateway_core::account::QuotaObservationVersion;
+    let Some(database) = TestDatabase::create("quota_generation_activity").await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(database.pool.clone());
+    let start = Utc::now() - TimeDelta::minutes(10);
+    let mut snapshots = Vec::new();
+    for (name, operation, outcome, offset_ms) in [
+        ("acct_active", "generate", "succeeded", 500),
+        ("acct_observed", "generate", "succeeded", 1000),
+        ("acct_count", "count_tokens", "succeeded", 0),
+        ("acct_failed", "generate", "failed", 0),
+    ] {
+        seed_model_request(
+            &database.pool,
+            ModelRequestSeed {
+                request_id: name,
+                account_id: name,
+                provider_kind: "antigravity",
+                model: "fixture-model",
+                total_tokens: 5,
+                cost_amount: "0",
+                started_at: start,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("update model_requests set operation=$2, outcome=$3 where id=$1")
+            .bind(name)
+            .bind(operation)
+            .bind(outcome)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        snapshots.push(QuotaObservationVersion {
+            account_id: ProviderAccountId::new(name).unwrap(),
+            credential_revision: CredentialRevision::new(1).unwrap(),
+            observed_at: (start + TimeDelta::milliseconds(offset_ms)).into(),
+        });
+    }
+    super::super::drain_analytics(&database.pool).await;
+    assert_eq!(
+        repo.accounts_used_since_quota(&snapshots).await.unwrap(),
+        vec![ProviderAccountId::new("acct_active").unwrap()]
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn scoped_account_list_empty_scope_does_not_use_database() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://test:test@localhost/test")
@@ -62,7 +112,7 @@ async fn scoped_account_list_filters_ids_provider_and_live_enabled_state() {
         ["acct_scope_a", "acct_scope_z"]
     );
     let full_pool = repository
-        .list_for_provider(&provider)
+        .list_for_provider(&provider, false)
         .await
         .expect("load full provider pool");
     assert_eq!(
@@ -71,6 +121,22 @@ async fn scoped_account_list_filters_ids_provider_and_live_enabled_state() {
             .map(|account| account.id().as_str())
             .collect::<Vec<_>>(),
         ["acct_scope_a", "acct_scope_outside", "acct_scope_z"]
+    );
+    let maintenance = repository
+        .list_for_provider(&provider, true)
+        .await
+        .expect("load provider accounts for maintenance");
+    assert_eq!(
+        maintenance
+            .iter()
+            .map(|account| account.id().as_str())
+            .collect::<Vec<_>>(),
+        [
+            "acct_scope_a",
+            "acct_scope_disabled",
+            "acct_scope_outside",
+            "acct_scope_z"
+        ]
     );
     let all = repository
         .list_provider_accounts(None, true)
@@ -195,5 +261,145 @@ async fn bulk_catalog_restore_keeps_ten_thousand_owners_and_fences_late_writes()
         .map(|a| a.id().as_str())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(ids, std::collections::BTreeSet::from(["acct_1", "acct_5"]));
+    // 相同正文的复查仍更新账号观测，正文变化后单独恢复，迟到写入不能撤回新目录
+    let refreshed = AccountCatalogObservation {
+        account_id: ProviderAccountId::new("acct_5").unwrap(),
+        observed_at: SystemTime::now(),
+        etag: Some("v2".into()),
+        ..observation.clone()
+    };
+    assert!(
+        repo.save_account_catalog(&refreshed, &document)
+            .await
+            .unwrap()
+    );
+    let restored = repo.load_account_catalogs(&provider).await.unwrap();
+    assert_eq!(restored.len(), 1);
+    let owner = restored[0]
+        .accounts
+        .iter()
+        .find(|owner| owner.account_id == refreshed.account_id)
+        .unwrap();
+    assert_eq!(owner.etag, refreshed.etag);
+    assert_eq!(
+        chrono::DateTime::<Utc>::from(owner.observed_at).timestamp_micros(),
+        chrono::DateTime::<Utc>::from(refreshed.observed_at).timestamp_micros()
+    );
+    assert_eq!(&restored[0].document[..], &document);
+    let changed = AccountCatalogObservation {
+        observed_at: SystemTime::now(),
+        etag: Some("v3".into()),
+        ..refreshed.clone()
+    };
+    assert!(
+        repo.save_account_catalog(&changed, b"changed")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .save_account_catalog(&refreshed, &document)
+            .await
+            .unwrap()
+    );
+    let restored = repo.load_account_catalogs(&provider).await.unwrap();
+    assert_eq!(restored.len(), 2);
+    let changed_group = restored
+        .iter()
+        .find(|group| &group.document[..] == b"changed")
+        .unwrap();
+    assert_eq!(changed_group.accounts.len(), 1);
+    assert_eq!(changed_group.accounts[0].account_id, changed.account_id);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn revoked_access_token_moves_exhausted_account_into_error_list_until_rotation() {
+    let Some(database) = TestDatabase::create("revoked_access_token").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let id = ProviderAccountId::new("acct_quota_revoked").unwrap();
+    let mut seed = account(id.as_str(), "quota-revoked-user");
+    seed.access_token_expires_at = None;
+    seed.has_refresh_token = true;
+    repository.insert_provider_account(seed).await.unwrap();
+    let before = repository.load_current_credential(&id).await.unwrap();
+    let observed_at = SystemTime::now();
+    repository
+        .apply_quota_access(QuotaAccessChange {
+            account_id: id.clone(),
+            expected_revision: before.account.revision(),
+            state: QuotaState::exhausted(QuotaEvidence::UsageLimitReached, observed_at, None),
+        })
+        .await
+        .unwrap();
+    assert!(
+        repository
+            .expire_access_token(&before.account, observed_at)
+            .await
+            .unwrap()
+    );
+    let revoked = repository.get_account(&id).await.unwrap().unwrap();
+    assert_eq!(revoked.revision(), before.account.revision());
+    assert!(revoked.quota().is_exhausted());
+    assert!(revoked.access_token_expires_at().unwrap() <= SystemTime::now());
+    let page = admin_account_store(&database.pool)
+        .list_accounts(
+            AccountListQuery {
+                status: Some(AccountStatus::Error),
+                page: 1,
+                page_size: PageSize::new(10).unwrap(),
+                provider_kind: None,
+                group_filter: None,
+                search: None,
+                sort: None,
+            },
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].account.id, id.as_str());
+    let retry = CredentialCasUpdate::new(
+        id.clone(),
+        before.account.revision(),
+        ProviderAccountUpdate {
+            account_id: id.clone(),
+            name: before.account.name().to_owned(),
+            email: None,
+            plan_type: None,
+        },
+        before.credential,
+        true,
+        before.account.access_token_expires_at(),
+        Some(SystemTime::now() + Duration::from_secs(60)),
+    )
+    .unwrap()
+    .preserving_profile()
+    .preserving_access_token_expiry();
+    assert!(matches!(
+        repository.compare_and_swap_credential(retry).await.unwrap(),
+        CredentialCasOutcome::Updated(_)
+    ));
+    let deferred = repository.get_account(&id).await.unwrap().unwrap();
+    assert_eq!(
+        deferred.access_token_expires_at(),
+        revoked.access_token_expires_at()
+    );
+    let rotation = credential_update(id.as_str(), deferred.revision().get(), "rotated-test-token");
+    repository
+        .compare_and_swap_credentials(rotation)
+        .await
+        .unwrap();
+    assert!(
+        !repository
+            .expire_access_token(&before.account, SystemTime::now())
+            .await
+            .unwrap()
+    );
+    let current = repository.get_account(&id).await.unwrap().unwrap();
+    assert!(current.access_token_expires_at().unwrap() > SystemTime::now());
+    assert!(current.quota().is_exhausted());
     database.close().await;
 }

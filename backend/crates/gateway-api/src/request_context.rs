@@ -55,7 +55,7 @@ pub(crate) fn request_client_context(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
-    let codex_client = crate::openai::auth::official_codex_client(headers);
+    let codex_client = crate::data_plane::auth::official_codex_client(headers);
     (client_ip, user_agent, codex_client)
 }
 

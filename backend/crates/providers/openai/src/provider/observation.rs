@@ -592,6 +592,11 @@ pub(super) fn compile_model_capabilities(model: &CodexCatalogModel) -> ProviderM
         BTreeSet::from([OperationKind::Generate, OperationKind::CountTokens]),
         None,
     )
+    .with_native_generation_protocols([
+        gateway_protocol::openai::OPENAI_PROTOCOL,
+        gateway_protocol::anthropic::ANTHROPIC_PROTOCOL,
+    ])
+    .with_translated_generation_protocols([gateway_protocol::chat_completions::CHAT_PROTOCOL])
     .with_upstream_feature_validation();
     ProviderModelCapabilities::new(model.request_model().clone(), capabilities)
         .with_presentation(codex_model_presentation(model))
@@ -643,8 +648,18 @@ pub(super) fn codex_model_presentation(model: &CodexCatalogModel) -> ModelPresen
     .with_hidden(hidden)
 }
 
-pub(super) fn selected_transport(request: &CodexResponsesRequest) -> CodexProviderTransport {
-    if request.force_http_sse {
+pub(super) fn selected_transport(
+    request: &CodexResponsesRequest,
+    guardian_role: Option<CodexGuardianRole>,
+) -> CodexProviderTransport {
+    // Codex 后台压缩和专用 sampler 使用独立 HTTP 请求，可能没有显式传输标记
+    // 保留客户端的 HTTP 选择，显式 WS 和物理入站连接仍沿用原合同
+    let dedicated_http = !request.use_websocket
+        && !request.websocket_frame
+        && request.downstream_websocket_connection_id.is_none()
+        && (guardian_role.is_some_and(CodexGuardianRole::uses_sampler_transport)
+            || request.semantics(None).compact);
+    if request.force_http_sse || dedicated_http {
         CodexProviderTransport::HttpOnly
     } else {
         CodexProviderTransport::PreferWebSocket
@@ -701,8 +716,6 @@ pub(super) fn codex_request_context<'a>(
         request_id,
         turn_state: request.turn_state.as_deref(),
         turn_metadata: request.turn_metadata.as_deref(),
-        beta_features: request.beta_features.as_deref(),
-        include_timing_metrics: request.include_timing_metrics.as_deref(),
         version: request.version.as_deref(),
         codex_window_id: request.codex_window_id.as_deref(),
         parent_thread_id: request.parent_thread_id.as_deref(),
@@ -711,7 +724,6 @@ pub(super) fn codex_request_context<'a>(
         session_id: request.client_session_id.as_deref(),
         thread_id: request.client_thread_id.as_deref(),
         client_request_id: request.client_request_id.as_deref(),
-        turn_id: request.client_turn_id.as_deref(),
         account_selection,
     }
 }
@@ -843,7 +855,7 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         )
         .with_retry_prohibited()
         .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
-            "No account is available for this session after an upstream cyber policy rejection.",
+            "The gateway found no eligible account for this session after an upstream cyber policy rejection.",
             Some("cyber_policy".to_owned()),
             Some("invalid_request_error".to_owned()),
         )),
@@ -861,14 +873,10 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
             None,
         )),
         CredentialSelectionError::QuotaExhausted => provider_error(
-            ProviderErrorKind::QuotaExhausted,
+            ProviderErrorKind::AccountPoolQuotaExhausted,
             UpstreamSendState::NotSent,
         )
-        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
-            "All eligible accounts have exhausted their quota.",
-            Some("usage_limit_reached".to_owned()),
-            Some("usage_limit_reached".to_owned()),
-        )),
+        .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完")),
         CredentialSelectionError::AccountSnapshotChanged => provider_error(
             ProviderErrorKind::ProviderInfrastructureUnavailable,
             UpstreamSendState::NotSent,

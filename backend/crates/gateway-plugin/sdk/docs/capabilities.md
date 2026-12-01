@@ -27,22 +27,15 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 session.run(plugin).await?;
 ```
 
-`PluginBuilder::from_json` 与 `cpr-plugin package` 使用同一个作者清单规范化入口。构建器负责：
-
-- 自动响应 `plugin.register`，注册内容直接来自规范化后的清单
-- 按方法合同解码控制参数和二进制载荷，并在进入业务处理器前检查调用阶段
-- 保留 `TypedCall` 中的调用上下文、宿主客户端和取消信号
-- 按方法合同编码 `TypedReply`，流式结果继续复用有界 `ResponseStream`
-- 在 `build()` 时核对能力与必需处理器，避免清单与分派表漂移
+`PluginBuilder::from_json` 与打包 CLI 共用[作者清单入口](manifest.md)，按清单响应 `plugin.register`，并在 `build()` 时核对必需处理器。
+构建器在分派前检查阶段、解码控制参数与载荷。`TypedCall` 携带上下文、宿主客户端及取消信号，结果编码为 `TypedReply`，流式结果使用有界 `ResponseStream`
 
 `management`、`command_line` 和 `middleware` 是常用组合入口；其余能力使用
 `on(methods::..., handler)`。方法常量固定请求、响应、阶段与载荷位置，作者不手写 RPC 方法名。
 状态迁移不是 capability：清单任一 `state[]` 声明了 `migratesFrom` 时，注册
 `methods::STATE_MIGRATE`，构建器也会要求该处理器存在
 
-类型化合同故意区分三种数据：普通控制元数据、可能敏感的 JSON 二进制载荷、原始字节。
-例如 CLI 参数、账号凭据和状态迁移批次使用二进制 JSON，管理 HTTP 正文保持原始字节。
-错误地把敏感载荷放进控制参数会在业务处理器运行前被拒绝
+控制参数只放普通元数据。CLI 参数、账号凭据和状态迁移批次使用二进制 JSON，管理 HTTP 正文使用原始字节。敏感载荷放进控制参数会在分派前被拒绝
 
 ## 请求上下文
 
@@ -252,9 +245,7 @@ SDK 不自动重试。超时或断连不能证明写入未提交；重试上限�
 
 ### Key、模型与模型调用
 
-模型调用方法：
-
-- `host.keys.list`：只返回 `{id, name, enabled}`，不返回 Key 明文、前缀或隐藏 scope
+- `host.keys.list`：分页返回 `{id, name, enabled}`
 - `host.models.list`：以显式 `client_key_id` 查询该 Key 当前可见的模型目录
 - `host.model.execute[_stream]`：交给 Core 的路由、准入、租约、重试、账本和计费链路执行
 - `host.model.stream_read/close`：读取或关闭当前父调用创建的有界流
@@ -266,9 +257,8 @@ SDK 不自动重试。超时或断连不能证明写入未提交；重试上限�
 `invalid_input`，不启动模型执行。上游适配器的请求 `GPAQ` 也使用请求预算，响应事件仍受
 原有 8 MiB 编码上限、Runtime 缓冲预算及流控窗口限制
 
-HTTP 和 request 中间件中的模型回调沿用有效请求设置；attempt、outbound、路由、调度、重试和上游适配器
-沿用该次模型请求冻结的正文预算。显式 Key 模型调用的预检与执行使用同一身份快照，
-同一父调用内复用 Key 时不受后续配置发布影响；父调用结束后重新解析身份才读取新配置，无需重新启用插件
+HTTP 和 request 中间件使用有效请求设置。attempt、outbound、路由、调度、重试及上游适配器沿用冻结的模型请求预算。
+显式 Key 的预检与执行共用父调用内的身份快照，后续发布的配置在新的父调用解析身份时生效
 
 `ModelExecuteRequest.client_key_id` 可显式选择执行 Key，不与触发插件的父请求 Key 求交。省略时继承现有模型父请求身份；没有模型父请求的调用必须提供 Key。所选 Key 的启用状态、模型规则、账号组、并发和预算继续由 Core 执行
 嵌套调用与显式 Key 调用继承入口快照中的客户端 IP 和 User-Agent；没有 HTTP 入口的后台调用保持来源未知
@@ -276,7 +266,7 @@ HTTP 和 request 中间件中的模型回调沿用有效请求设置；attempt�
 模型事件使用 `call::model::ExecutionEvent` 的 `GPE2` 封套，将 canonical 事实、宿主事实和原始 wire 分段编码。`host` 包含费用及定价明细、完整上游观测、会话状态和改写来源；当前 wire 与原始 wire 都保留二进制字节；`WirePayload::WebSocket` 独立保留完整文本消息和可选 JSON 视图，不把未知文本改造成 SSE。读取或回传快照不触发第二次计费、续接提交或发送状态更新。
 非流式模型结果通过 `ModelEventBatch` 的 `HME1` 有界二进制批次返回；流式句柄只在创建它的父调用内有效。
 发起回调的插件实例在子调用中跳过，Core 在单次执行的子调用图内限制递归深度、总数和并发，避免插件调用自身形成环。
-显式 Key 的身份快照随父调用保留，每个模型执行独立计时并建立调用图；父调用结束会取消尚未完成的执行，连接空闲不消耗后续执行的期限
+每次模型执行独立计时并建立调用图。父调用结束会取消未完成的执行，连接空闲不消耗后续执行的期限
 
 `host.affinity.lookup` 查询 Provider 已持久化的真实亲和键。命中只是账号偏好，
 后续执行仍重新检查当前 Key 规则、账号资格和租约
@@ -288,16 +278,11 @@ HTTP 和 request 中间件中的模型回调沿用有效请求设置；attempt�
 父调用取消或结束时宿主回收未关闭的流，SDK 不后台预读。取消一次 `read()` 等待后，再次读取会继续同一次操作，不丢弃已经返回的分块。
 账号上游使用同一正文对象，使用方式见[受管上游](upstream-adapters.md)
 
-`HostClient::account_http(AccountHttpRequest { account_id, credential_revision, request }, body)` 使用指定账号的当前代理配置，
-经 `host.http.account` 返回同一 `HostHttpBody`。每次发送核对账号存在、启用和凭据版本，版本变化须由插件重新读取后决定下一步。
-请求 headers 与正文完全由插件提供；宿主不注入账号认证、不申请推理租约。无显式代理时使用部署默认出口，代理不可用时直接失败，不回退直连。
-这项能力与上游适配器的账号推理 HTTP 分开，适用于插件自行构造的账号网络请求
+`HostClient::account_http(AccountHttpRequest { account_id, credential_revision, request }, body)` 经 `host.http.account` 使用账号代理并返回 `HostHttpBody`。每次发送要求账号存在、已启用且凭据版本匹配。版本变化时须重新读取凭据。
+插件提供请求头与正文，宿主不注入账号认证或申请推理租约。无显式代理时使用部署默认出口，代理不可用时直接失败
 
-`HostClient::proxy_http(ProxyHttpRequest { proxy_id, request }, body)` 经 `host.http.proxy` 使用指定代理的当前配置，
-返回同一响应头与 `HostHttpBody`，不要求账号存在或绑定代理，也不校验账号凭据版本。
-代理不存在、禁用或连接失败时返回错误，不回退直连；未测试或历史测试失败不阻止实际请求。
-每次发送重新读取代理，已发出的请求沿该次解析的出口完成，不锁定整个插件业务流程的代理配置。
-目标请求的 headers 与正文由插件提供，宿主不注入账号认证；代理连接所需认证由宿主处理
+`HostClient::proxy_http(ProxyHttpRequest { proxy_id, request }, body)` 经 `host.http.proxy` 使用指定代理，无需绑定账号，返回响应头与 `HostHttpBody`。
+宿主每次发送读取代理配置，已发出的请求沿该出口完成。代理不存在、禁用或连接失败时直接报错，历史测试结果不限制发送。插件提供目标请求头与正文，宿主仅处理代理认证
 
 `HostClient::list_proxies(ProxyListRequest { page, page_size, search })` 经 `host.proxies.list` 查询代理目录。
 `page` 从 1 开始，`page_size` 为 1–200，`search` 可省略，默认空字符串，最多 256 字节且不能包含控制字符。
@@ -364,6 +349,7 @@ HTTP 总入口统一包裹原生路由，`dispatch_http` 复用同一路由与�
 
 `Load` 返回完整运行设置与 `config_revision`。`ReplaceRuntimeSettings::from(settings)` 保留该版本并构造更新命令；
 `Replace` 接收 `(MutationContext, ReplaceRuntimeSettings)`，通过已有校验、事务、审计和快照发布保存设置。
+每次写入都必须提供 `openai_request_settings`、`openai_websocket_pool`、`reset_credit_on_low_weekly_quota` 和 `prompt_rewrite_rules`。清空提示词改写规则时提交空数组，范围与顺序见[提示词改写](../../../../../docs/api.md#提示词改写)。
 版本过期返回 `ServiceError { kind: "conflict", message }`。读取结果的普通改写不会持久化，也不会回滚已经提交的事务
 
 `accounts::GetResetCreditAutomation` 接收账号 ID，返回 `ResetCreditAutomationStatus`：开关、全局提前分钟数、
@@ -387,7 +373,7 @@ let status = host.service::<SetResetCreditAutomation>((account_id, true)).await?
 
 `HttpCall.request` 提供 method、URI（含 query）、HTTP version、完整多值 headers、`settings`、`timeout_ms` 和 `HttpBody`。
 调用发生在路由匹配之前，管理接口、模型接口和未知路径都可参与。`settings` 是同一请求快照中的宿主运行设置，
-插件改写后用于后续认证、版本检查、正文解压及执行；不新增设置业务的中间件入口。`timeout_ms` 使用宿主 HTTP 超时基线，
+插件改写后的设置用于认证、版本检查、正文解压及执行。`timeout_ms` 默认取宿主 HTTP 超时，
 插件可改写或用 `None` 清除；终端按有效值执行，不恢复宿主默认值。宿主快照不可用时 `settings` 为 `null`
 
 `POST /v1/chat/completions` 在 HTTP 挂载中保留 Chat 请求与 Chat JSON/SSE 响应视图，
@@ -437,11 +423,13 @@ HTTP 中间件可调用 `call.upgrade(protocols, handler).await` 接管当前请
 #### 下游 WebSocket 消息
 
 `WebSocketCall` 提供连接 ID、握手完整 headers、`direction`、原始 `message`、单次 `next`、`sender` 和取消信号。
-文本、二进制、Ping、Pong 和 Close 均携带原始正文；消息类型不由宿主预先按第三方协议筛选。
+默认投递双向文本、二进制、Ping、Pong 和 Close 消息。
 `WebSocketPayload` 按需读取，透传不读取、不复制正文；插件需要完整内容时自行 `collect().await`。
 不再使用的句柄通过 `payload.close().await` 释放；读取到 EOF 或转交消息也会消费资源。
 取消一次读取等待后可继续读取；未完成的读取须先继续消费或关闭，直接转交该消息会报错，避免静默丢弃在途正文。
 单次调用最多保留 16 个未消费的消息正文，达到容量后需先消费或关闭已有句柄
+
+清单的 `websocketErrorCodes` 非空时，宿主只为原生 Responses 下行文本中 `type: "error"` 且 `error.code` 精确命中的消息调用该插件。匹配使用进入 WebSocket 中间件链时的客户端可见错误码，链内改写不会重新选择订阅。入站消息、普通输出、其他错误和插件接管的自定义协议会话均跳过该订阅，同一挂载的其他插件按各自声明执行
 
 `next.run(message)` 返回可继续修改的 `Option<WebSocketMessage>`；返回 `None` 丢弃当前消息。
 `sender.send(message).await` 是当前连接的直接写入能力，等待实际 transport 完成，不递归进入消息中间件。
@@ -505,10 +493,12 @@ let plugin = PluginBuilder::from_json(manifest_json)?
 attempt 中间件在此基线上继续改写，终端不再应用 Fast 策略。
 request 与 attempt 阶段通过 `append_header` 添加的请求头会进入上游请求，不适合存放插件内部标记或仅供下游读取的信息。
 OpenAI 与 xAI 的上游 headers 先由账号和画像生成，插件同名字段覆盖基线，同名多值按插件顺序保留；不存在按认证、Cookie 或会话名称划分的保护列表。
+xAI 明确换号时会在合并后清理 `traceparent`、`tracestate`、`sentry-trace`、`baggage`，避免将上一账号的追踪上下文带入新账号。
+CPR 中间件添加的 HTTP 扩展头在发往 Antigravity 时经过该 Provider 的过滤：账号身份、客户端画像和 HTTP 传输字段由网关生成，明确换号时清理已识别的追踪头，其余头保留多值字节，具体范围见 [AGY 请求合同](../../../../../docs/api.md#antigravity-客户端原生生成)。
 实际账号租约、凭据版本与计费归属仍记录真实选中事实，不随插件修改 header 名称而伪造
 
 request 阶段 `request.head.settings` 是本次调用的有效设置对象，包含 `runtime`、`fast_mode`、`client_limits` 和 `timeout_ms`。
-`fast_mode` 使用 `default`、`enabled`、`disabled` 三态，具体档位语义见[账号分组](../../../../../docs/api.md#6-账号分组)。
+`fast_mode` 使用 `default`、`enabled`、`ultrafast`、`disabled` 四个值，具体档位语义见[账号分组](../../../../../docs/api.md#6-账号分组)。
 `runtime` 使用宿主快照的设置字段，画像已合并 Client Key 设置；可以修改映射、画像、调度、位置及计价等执行参数。
 SDK 仅在对象改变时提交完整替换，`false`、`0`、空映射和合同允许的 `null` 不表示跳过；不做隐式深合并。
 线协议省略 `next.settings` 才表示保留；显式 `null` 仍按完整替换校验，因不符合设置对象合同而拒绝。
@@ -521,20 +511,21 @@ Responses 终端重新解码插件正文时读取改写后的正文上限；atte
 更早的改写使用上述 HTTP 请求的 `settings`。`request.head.settings_sources` 使用相同的来源结构，`execution.input` 表示进入当前 Key 作用域时的有效值。
 原生 Responses WebSocket 每轮请求读取当前宿主快照，重新认证并解析 Key 策略，同时保留握手阶段的显式改写；已开始的执行保持自己的冻结值
 
-Chat Completions 在 request 与 attempt 挂载中使用规范化的 Responses 请求和响应正文，
-`request.head.endpoint` 仍为 `/v1/chat/completions`，`protocol` 仍为 `openai`。
-request 改写按 Responses 合同重新解码，响应先经过该合同的复核，再由 API 投影成 Chat 交给外层 HTTP 挂载。
-Chat 的下游流模式及 `include_usage` 由 API 持有，request 阶段不能切换已确定的下游流模式。
-同一边界的原样保留不要求 Chat 与 Responses 字节相同；需要读写 `messages` 或 `choices` 的插件应使用 HTTP 挂载，
-字段范围见 [Chat 合同](../../../../../docs/api.md#chat-completions-请求)
+Chat Completions 在 request 与 attempt 挂载中保留 Chat 正文，`request.head.endpoint` 为 `/v1/chat/completions`，
+`protocol` 为 `chat_completions`。request 改写按 Chat 合同重新解码，`messages` 不会在进入选路前变成 Responses `input`。
+Provider 选定账号后直接转换到实际目标，`outbound` 看到目标协议请求；回程直接产生 Chat JSON 或 chunks，再经过对应响应挂载与 API 交付校验。
+下游流模式由 API 入口固定，request 阶段不能切换已经确定的 HTTP 响应模式。
+同一挂载边界仍遵守原始字节保留规则；字段范围见 [Chat 合同](../../../../../docs/api.md#chat-completions-请求)
 
-Messages 入站的 `protocol` 为 `anthropic`，端点为 `/v1/messages`；计数使用 `/v1/messages/count_tokens` 与 `count_tokens` 操作
-同协议请求保留原生正文，Responses 与 Messages 之间的转换发生在所选上游的执行边界
+Messages 入站的 `protocol` 为 `anthropic`，端点为 `/v1/messages`；计数使用 `/v1/messages/count_tokens` 与 `count_tokens` 操作。
+原生请求只选择同协议账号，不调用内置 Chat 转换。插件自行承担转换与回译；宿主不保留旧 Chat 视图，不修复插件输出或补偿插件状态
 
 中间件可读取和改写完整请求、响应 headers、正文与响应帧，也不按字段名称过滤认证、Cookie、会话或连接头。
 该能力遵循[完整信任](manifest.md#完整信任)边界；类型、HTTP 格式、大小及资源生命周期仍需符合合同
 
-默认使用 `MiddlewareRequestBody::Preserve` 保持正文；`replace_body(Vec::new())` 明确清空。
+默认情况下，`request` 和 `attempt` 均接收完整正文。`omitBodyAt` 可选择这两个挂载中的任意已声明阶段。命中时，宿主保留正文并发送空的 RPC payload，插件看到 `request.head.body_omitted == true` 和空的 `request.body`。真实空正文在完整投递时的标志为 `false`。请求 ID、headers、实际账号、尝试序号等元数据按原阶段提供，响应仍可通过 `next` 读取
+
+默认使用 `MiddlewareRequestBody::Preserve` 将宿主保存的当前正文交给下一层。`replace_body(Vec::new())` 明确清空，包括本层省略正文的情况。
 Header 修改采用增量 remove/append，保留合法多值。`MiddlewareBody::map_frames` 复用会话的流控和唯一终态
 
 `response.metadata` 提供 Provider、实际模型、账号、上游请求 ID 和账号选择观测。
@@ -620,7 +611,7 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 `models` 的每条 `AdaptedModel { id, adapter_id, features, max_output_tokens, presentation }`
 声明一个受管适配器提供的公开模型，不要求内置 Provider 的原生目录存在同名条目
 
-- `adapter_id` 必须指向同实例已绑定的 `upstream_adapter`，Provider 与非空账号集合取自该适配器声明
+- `adapter_id` 必须指向同实例已绑定的 `upstream_adapter`，Provider、生成协议与非空账号集合取自该适配器声明
 - 适配器及 binding 的模型范围必须覆盖 `id`；带 Key／账号组条件的适配器不能贡献静态目录，不能丢弃这些条件扩大可见范围
 - `features` 使用 `RequestFeature`，仅为生成操作声明工具、图片输入、推理或 JSON Schema 支持；没有声明的能力不能借用同名原生模型的支持事实
 - `presentation` 是独立通用画像，字段见 `call::catalog::ModelPresentation`；省略的布尔能力为 false，未声明推理档位不补猜
@@ -756,7 +747,7 @@ keep、replace 或 delete；全部完成后宿主才原子提交新配置与状�
 需要跳转到外部页面时，在插件页面的用户点击处理器中调用 `openExternal(url): Promise<void>`。
 地址必须是绝对 HTTPS URL，不能包含用户名或密码。宿主展示目标主机名和非默认端口，管理员可打开新标签页、复制链接或取消。
 Promise 成功只表示宿主已接受确认请求，不代表链接已打开；无用户操作、地址无效或已有链接待确认时，请求会被拒绝。
-切换页面会关闭确认框。兼容较早的 v2 宿主时，先检查 `typeof window.codexProxyPlugin.openExternal === 'function'`
+切换页面会关闭确认框。插件需要适配缺少此方法的宿主时，先检查 `typeof window.codexProxyPlugin.openExternal === 'function'`
 
 普通模型请求使用标准 `Response` 接口：
 

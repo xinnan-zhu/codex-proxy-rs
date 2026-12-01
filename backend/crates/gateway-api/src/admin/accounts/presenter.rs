@@ -56,13 +56,7 @@ pub(super) fn account_models_data(
         models: result
             .models
             .into_iter()
-            .map(|model| {
-                let id = model.id.to_string();
-                AccountModelView {
-                    label: id.clone(),
-                    id,
-                }
-            })
+            .map(|model| AccountModelView::from(model.id))
             .collect(),
         observed_at: observed_at.map(|value| time.rfc3339(&value)),
         observed_at_display: observed_at
@@ -76,12 +70,14 @@ pub(super) fn account_view(
     time: crate::time::TimePresenter,
 ) -> AccountView {
     let AccountDirectoryItem {
+        platform_icon,
         account,
         capacity,
         capabilities,
         plan_type_display,
         projection,
         usage,
+        usage_period,
         quota,
         protection_rules,
     } = item;
@@ -93,7 +89,6 @@ pub(super) fn account_view(
         .map(|value| time.rfc3339(value));
     let added_at = time.rfc3339(&account.created_at);
     let updated_at = time.rfc3339(&account.updated_at);
-    let usage_period = quota.usage_window().map(|(_, period)| period);
     let mut usage = account_usage_view(usage, usage_period, now, time);
     if account.authentication_kind == "api_key" {
         usage.window_kind = if quota
@@ -120,6 +115,7 @@ pub(super) fn account_view(
     let (mut quota, refresh_token_expires_at) = account_quota_view(quota, cooldown, now, time);
     quota.protection_rules = protection_rules;
     AccountView {
+        platform_icon,
         quota_settings: account.quota_settings,
         auto_use_quota_credits: account.auto_use_quota_credits,
         upstream,
@@ -201,6 +197,7 @@ fn quota_forecast_view(
             AccountUsagePeriod::Weekly => "weekly",
             AccountUsagePeriod::Monthly => "monthly",
             AccountUsagePeriod::Daily => "daily",
+            AccountUsagePeriod::RecentWeek => "recent_week",
         },
         target_days: forecast.target_seconds as f64 / 86_400.0,
         extrapolated: forecast.extrapolated,
@@ -398,18 +395,23 @@ pub(super) fn account_usage_view(
     now: DateTime<Utc>,
     time: crate::time::TimePresenter,
 ) -> AccountUsageView {
+    let window_kind = match period {
+        Some(AccountUsagePeriod::Daily) => AccountUsageWindowKind::Daily,
+        Some(AccountUsagePeriod::RecentWeek) => AccountUsageWindowKind::RecentWeek,
+        Some(AccountUsagePeriod::Weekly) => AccountUsageWindowKind::Weekly,
+        Some(AccountUsagePeriod::Monthly) => AccountUsageWindowKind::Monthly,
+        None => AccountUsageWindowKind::Quota,
+    };
     let Some(usage) = usage else {
-        return empty_account_usage();
+        return AccountUsageView {
+            window_kind,
+            ..empty_account_usage()
+        };
     };
     let known_count = usage.cost_coverage.known_count();
     let cost_estimate_status = cost_estimate_status(&usage.cost_coverage);
     AccountUsageView {
-        window_kind: match period {
-            Some(AccountUsagePeriod::Daily) => AccountUsageWindowKind::Daily,
-            Some(AccountUsagePeriod::Weekly) => AccountUsageWindowKind::Weekly,
-            Some(AccountUsagePeriod::Monthly) => AccountUsageWindowKind::Monthly,
-            None => AccountUsageWindowKind::Quota,
-        },
+        window_kind,
         request_count: Some(usage.request_count),
         request_count_display: format_number(usage.request_count),
         input_tokens: usage.input_tokens,

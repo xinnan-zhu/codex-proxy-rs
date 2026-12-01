@@ -20,6 +20,7 @@ pub(super) async fn fixture() -> AdminTestFixture {
     *fixture.client_key.lock().unwrap() = Some(ClientKeyRecord {
         fast_mode_reset: None,
         model_fast_modes: Default::default(),
+        validity: Default::default(),
         peer_sharing: Default::default(),
         request_profile_overrides: Default::default(),
         id: ClientApiKeyId::new("key-42").unwrap(),
@@ -102,6 +103,7 @@ pub(super) async fn fixture() -> AdminTestFixture {
 
 fn usage_record() -> UsageListRecord {
     UsageListRecord {
+        platform_icon: None,
         provider_account_upstream_peer: None,
         has_upstream_error: false,
         error_code: None,

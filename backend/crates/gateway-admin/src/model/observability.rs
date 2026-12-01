@@ -180,7 +180,7 @@ pub struct UsageFilter {
 pub enum UsageRecordStatus {
     #[default]
     Success,
-    Error,
+    Error(Option<UsageErrorOrigin>),
     All,
 }
 
@@ -651,6 +651,56 @@ pub struct AttemptMetrics {
     pub costs: Vec<CurrencyCost>,
 }
 
+/// 管理员按当前指标排列模型与趋势，值只来自固定的聚合列
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyUsageMetric {
+    #[default]
+    CostUsd,
+    Tokens,
+    Requests,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyUsageTotals {
+    pub requests: u64,
+    pub tokens: Option<u64>,
+    pub cost_usd: Option<String>,
+    pub has_missing_cost: bool,
+    pub has_estimated_cost: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyModelRow {
+    pub model: String,
+    pub totals: KeyUsageTotals,
+    pub peak_requests: u64,
+    pub active_days: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct KeyTrendPoint {
+    pub date: chrono::NaiveDate,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct KeyTrendSeries {
+    /// 空字符串表示未记录模型，None 表示合并的其他模型
+    pub model: Option<String>,
+    pub points: Vec<KeyTrendPoint>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct KeyStatisticsOverview {
+    pub totals: KeyUsageTotals,
+    pub series: Vec<KeyTrendSeries>,
+    #[serde(rename = "modelCount")]
+    pub model_count: u64,
+}
+
 /// 时间序列粒度
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Granularity {
@@ -736,6 +786,7 @@ pub struct AccountRequestBucket {
 /// Dashboard 中一个账号的完整用量事实
 #[derive(Debug, Clone, PartialEq)]
 pub struct DashboardAccountUsage {
+    pub platform_icon: Option<String>,
     pub upstream: Option<super::upstream_info::ProviderUpstreamInfo>,
     pub account_id: String,
     pub provider_kind: String,
@@ -817,6 +868,17 @@ pub enum UsageErrorOrigin {
     Unknown,
 }
 
+/// 来源规则所依赖的已保存事实，供内存投影与持久层分页查询共同解释
+#[derive(Clone, Copy)]
+pub enum UsageErrorEvidence {
+    ProviderErrorCode,
+    UpstreamStatusAtLeast(u16),
+    SavedUpstreamErrorOrClose,
+    ErrorKind(&'static [&'static str]),
+    Continuation(&'static [&'static str]),
+    ConnectionExit(&'static [&'static str]),
+}
+
 impl UsageErrorOrigin {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -832,6 +894,7 @@ impl UsageErrorOrigin {
 /// 使用记录表格的窄读模型
 #[derive(Debug, Clone, PartialEq)]
 pub struct UsageListRecord {
+    pub platform_icon: Option<String>,
     pub outcome: RequestOutcome,
     /// 已保存的上游错误对象含非空字符串 code、type 或 message
     pub has_upstream_error: bool,
@@ -1113,9 +1176,12 @@ pub struct DiagnosticsObservation {
 pub struct DiagnosticObservation {
     pub key: String,
     pub name: String,
-    pub account_provider_kind: Option<String>,
+    pub account_email: Option<String>,
+    pub providers: Vec<String>,
+    pub platform_icon: Option<String>,
     pub account_authentication_kind: Option<String>,
     pub account_plan_type: Option<String>,
+    pub account_plan_type_display: Option<String>,
     pub request_count: u64,
     pub success_count: u64,
     pub failure_count: u64,
@@ -1590,8 +1656,11 @@ pub struct UsageInsight {
 /// 已完成分母计算的诊断项
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiagnosticsItem {
+    pub providers: Vec<String>,
+    pub platform_icon: Option<String>,
     pub key: String,
     pub name: String,
+    pub account_email: Option<String>,
     pub account_authentication_kind: Option<String>,
     pub account_plan_type: Option<String>,
     /// 仅账号维度补充当前互联识别结果

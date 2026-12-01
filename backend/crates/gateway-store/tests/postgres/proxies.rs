@@ -19,6 +19,36 @@ use gateway_store::postgres::{
 use super::{TestDatabase, admin_account_store, provider_accounts::account};
 
 #[tokio::test]
+async fn proxy_test_targets_survive_reload_and_reject_stale_replacements() {
+    let Some(database) = TestDatabase::create("proxy_targets").await else {
+        return;
+    };
+    let repository = PgProxyRepository::new(database.pool.clone());
+    let mut settings = repository.test_targets().await.unwrap();
+    assert!(settings.targets.is_empty());
+    settings.targets.push(ProxyTestTarget {
+        name: "ChatGPT".into(),
+        url: "https://chatgpt.com/cdn-cgi/trace".into(),
+    });
+    let revision = repository
+        .replace_test_targets(&settings, &context())
+        .await
+        .unwrap();
+    let stale = repository
+        .replace_test_targets(&settings, &context())
+        .await
+        .unwrap_err();
+    assert_eq!(stale.kind(), AdminStoreErrorKind::StaleRevision);
+    let saved = PgProxyRepository::new(database.pool.clone())
+        .test_targets()
+        .await
+        .unwrap();
+    assert_eq!(saved.revision, revision);
+    assert_eq!(saved.targets, settings.targets);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn proxy_location_is_shared_preserved_cleared_and_removed_with_binding() {
     use gateway_core::account::{ProviderAccountStore, RequestLocation};
     let Some(database) = TestDatabase::create("proxy_location").await else {
@@ -272,7 +302,7 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
             projected.push(accounts.get_account(&id).await.unwrap().unwrap());
             projected.push(accounts.load_current_credential(&id).await.unwrap().account);
             let kind = ProviderKind::new(provider).unwrap();
-            projected.extend(accounts.list_for_provider(&kind).await.unwrap());
+            projected.extend(accounts.list_for_provider(&kind, false).await.unwrap());
             let now = SystemTime::now();
             projected.extend(
                 accounts
@@ -400,6 +430,7 @@ fn success() -> ProxyTestResult {
 
 fn update(account_id: &str, selection: AccountProxySelection) -> UpdateAccount {
     UpdateAccount {
+        platform_icon: None,
         name: None,
         notes: None,
         codex_only: None,
@@ -1194,8 +1225,8 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
 }
 
 #[tokio::test]
-async fn legacy_urls_join_one_catalog_entry_and_invalid_batch_rolls_back() {
-    let Some(database) = TestDatabase::create("proxy_catalog_legacy").await else {
+async fn imported_urls_share_one_proxy_and_invalid_batch_preserves_the_binding() {
+    let Some(database) = TestDatabase::create("proxy_catalog_import").await else {
         return;
     };
     let accounts = PgProviderAccountRepository::new(database.pool.clone());
@@ -1229,10 +1260,8 @@ async fn legacy_urls_join_one_catalog_entry_and_invalid_batch_rolls_back() {
                     concurrency_limit: Some(None),
                     weight: Some(AccountWeight::DEFAULT),
                     group_ids: Some(vec![]),
-                    outbound_proxy: Some(AccountProxySelection::Url(
-                        OutboundProxy::parse("http://127.0.0.1:9090").unwrap()
-                    )),
                     codex_only: None,
+                    outbound_proxy: Some(AccountProxySelection::Direct),
                 },
                 Default::default(),
                 &context()

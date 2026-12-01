@@ -117,12 +117,10 @@ async fn initialize_inner(
         backup_ports.object_store(),
     )
     .with_timezone(timezone);
-    let system_preflight = Arc::new(
-        use_case::system_preflight::PluginSystemUpdatePreflight::new(
-            store.plugins(),
-            plugin_inspector.clone(),
-        ),
-    );
+    let system_preflight = Arc::new(use_case::system::PluginSystemUpdatePreflight::new(
+        store.plugins(),
+        plugin_inspector.clone(),
+    ));
     let system = Arc::new(DefaultSystemService::new(
         system,
         system_preflight,
@@ -206,6 +204,7 @@ async fn initialize_inner(
             store.account_groups(),
             store.account_runtime(),
             snapshot.clone(),
+            published_snapshot.clone(),
         )),
         client_keys: Arc::new(DefaultClientKeyService::new(
             store.client_keys(),

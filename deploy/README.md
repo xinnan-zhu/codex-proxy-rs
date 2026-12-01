@@ -1,8 +1,6 @@
 # 部署与运维
 
-首次安装可按 [快速开始](../README.md#快速开始) 操作。
-本文补充客户端配置、权限、备份和升级；部署命令从安装目录 `codex-proxy-rs/` 执行，
-其中 `deploy/` 存放 Compose 文件和配置，`.runtime/` 存放持久化数据
+首次安装见[快速开始](../README.md#快速开始)。部署命令在安装目录 `codex-proxy-rs/` 执行。`deploy/` 存放 Compose 文件和配置，`.runtime/` 存放持久化数据
 
 | 任务 | 入口 |
 | --- | --- |
@@ -13,8 +11,6 @@
 | 运行源码 | [开发与源码联调](../docs/development.md) |
 
 ## 配置归属
-
-配置按职责保存，不都在 YAML 中：
 
 | 位置 | 内容 | 修改方式 |
 | --- | --- | --- |
@@ -237,11 +233,29 @@ flowchart LR
 
 网关端口默认只绑定本机；数据库和 Redis 不对公网开放。插件以网关同一系统身份运行，不能作为不可信代码沙箱
 
+## 安装脚本选项
+
+[一键安装](../README.md#快速开始)需要当前用户能访问 Docker，并可通过 `sudo` 或 root 设置目录权限。脚本会启动网关、PostgreSQL 和 Redis，首次安装完成后输出访问地址和管理员密码
+
+运行 `bash install.sh` 时可设置以下环境变量：
+
+| 变量 | 用途 | 默认值 |
+| --- | --- | --- |
+| `INSTALL_DIR` | 安装目录，建议使用绝对路径 | 当前目录下的 `codex-proxy-rs/` |
+| `CPR_RELEASE_TAG` | 指定发布标签 | 最新正式版本 |
+| `ADMIN_PASSWORD` | 管理员初始密码，至少 12 位，不含 `$` 或控制字符，不能使用常见弱口令 | 随机生成 |
+
+例如，将服务安装到指定目录：
+
+```bash
+INSTALL_DIR="$HOME/services/codex-proxy-rs" bash install.sh
+```
+
+重复运行时使用同一安装目录。检测到 `deploy/config.yaml` 后，[脚本](install.sh)会保留现有配置与部署文件，忽略传入的管理员密码。版本升级见[镜像升级与源码构建](#镜像升级与源码构建)
+
 ## 手动安装
 
-本节适用于 Linux amd64/arm64，需准备 Docker Engine、Docker Compose Plugin、curl 和 OpenSSL，
-并确保当前用户能访问 Docker、可通过 `sudo` 或 root 设置目录权限。一键安装入口见
-[快速开始](../README.md#一键安装)，脚本会自动完成本节准备和服务启动
+Linux amd64/arm64 需要 Docker Engine、Docker Compose Plugin、curl 和 OpenSSL。当前用户须可访问 Docker，并能通过 `sudo` 或 root 设置目录权限
 
 下载同一正式 Release 的部署文件并设置目录权限：
 
@@ -390,11 +404,9 @@ PostgreSQL/Redis 启动密码。日常校验使用 `config --quiet`
 
 ### 安装管理端应用
 
-使用 Chrome、Edge 等支持 PWA 的浏览器访问管理端，可通过地址栏或浏览器菜单安装应用，安装后以独立窗口打开站点首页，沿用现有登录流程
+用 Chrome、Edge 等支持 PWA 的浏览器通过 HTTPS、`http://localhost` 或 `http://127.0.0.1` 访问管理端，从地址栏或浏览器菜单安装。入口是否显示取决于浏览器、访问交互及安装状态
 
-首次在 Chrome 中安装时，系统标题栏可能显示应用名称。可用窗口右上角的标题栏按钮隐藏名称，隐藏后仍可拖动顶部空白区域移动窗口
-
-安装入口要求 HTTPS，或本机的 `http://localhost`、`http://127.0.0.1`；普通 HTTP 局域网地址不满足条件。入口是否显示还取决于浏览器、访问交互及是否已安装。应用需要联网访问网关，不提供离线使用
+应用在独立窗口打开首页，须联网并按原流程登录。Chrome 窗口右上角可隐藏标题栏名称，顶部空白区域仍可拖动窗口
 
 ### 启动后的运行设置
 
@@ -402,19 +414,22 @@ PostgreSQL/Redis 启动密码。日常校验使用 `config --quiet`
 
 | 设置 | 入口与边界 |
 | --- | --- |
-| 上游客户端身份 | “系统设置 → 上游配置 → 客户端身份”；Key 可按 Provider 覆盖，OpenAI Key 可独立配置[安装身份种子](../docs/api.md#key-客户端身份) |
-| 并发与排队 | “系统设置 → 运行设置”；Key 与账号分别设置排队容量和超时，可选择账号排队失败后换号，见[排队规则](../docs/api.md#并发与排队) |
-| 账号错误保护 | “系统设置 → 运行设置 → 错误保护”；默认关闭，按[自定义规则](../docs/api.md#账号错误保护)暂停账号调度 |
-| 全局请求位置 | “系统设置 → 上游配置 → 请求位置覆盖”；默认关闭，不从 YAML 导入 |
+| 上游客户端身份 | 在“系统设置 → 平台设置”选择平台后编辑“客户端身份”。Key 可按 Provider 覆盖，OpenAI Key 可独立配置[安装身份种子](../docs/api.md#key-客户端身份) |
+| 并发与排队 | “系统设置 → 通用设置 → 并发与排队”分别配置 Key 与账号的排队容量和超时。账号排队失败后的处理在同页“重试与换号”中设置，见[排队规则](../docs/api.md#并发与排队) |
+| 账号错误保护 | “系统设置 → 通用设置 → 错误保护”默认关闭，按[自定义规则](../docs/api.md#账号错误保护)暂停账号调度 |
+| 全局请求位置 | “系统设置 → 平台设置 → OpenAI → 请求位置覆盖”，默认关闭 |
+| Codex OAuth 请求国家 | “系统设置 → 平台设置 → OpenAI → 请求国家”，默认“空值”，也可选择“跟随位置”“透传”或“自定义” |
+| OpenAI OAuth 同步审核模型 | “系统设置 → 平台设置 → OpenAI → 自动审批”中的“专用审核模型”默认开启，关闭后沿用客户端模型。[适用条件](../docs/api.md#正文兼容) |
 | 代理位置 | “代理管理”；优先于全局位置，全局关闭时仍可独立生效 |
 
 位置覆盖只影响 OpenAI 请求中受支持的位置与时区信息，不改变上下文日期、真实出口 IP、epoch 时间戳或系统时区。
-`openai.residency` 和 `openai.account_routing_override` 是独立于客户端身份的启动配置，
-分别指定 `x-openai-internal-codex-residency` 和 `x-openai-account-routing-override` 请求头。
-两项均为可选字符串，配置值原样发送并覆盖客户端同名头，支持自定义地域或路由值。
-省略或设为 `null` 时删除对应请求头。
-修改后重启应用生效。身份与位置字段见 [运行设置 API](../docs/api.md#8-运行设置)
-后台账号操作使用 Provider 自己的官方画像；发布资料刷新不改写用户选择或 `config.yaml`
+数据驻留与账号路由在“系统设置 → 平台设置 → OpenAI → 请求设置”中填写，支持自定义值，留空删除对应请求头。
+保存后对新请求生效，无需重启。字段与适用范围见 [运行设置 API](../docs/api.md#数据驻留与路由)
+已有部署若在 `config.yaml` 中设置了 `openai.residency` 或 `openai.account_routing_override`，升级后须在平台设置中重新保存，并删除配置文件中的旧字段
+
+升级迁移会一次性清空数据驻留 `us`，并将请求国家“跟随位置”改为“空值”，其他已配置值保持不变。需要这两项原值的部署，升级后在平台设置中重新保存
+
+OAuth 续期和额度刷新等后台操作使用对应平台的全局客户端身份。发布资料刷新不改写用户选择或 `config.yaml`，见 [Provider 客户端身份](../docs/api.md#provider-客户端身份)
 
 ### CPR 互联
 
@@ -424,7 +439,7 @@ PostgreSQL/Redis 启动密码。日常校验使用 `config --quiet`
 
 在下游导入或编辑 OpenAI API Key 账号，填写上游 API 地址和该 Key，后台自动发现 CPR 互联能力。
 地址包含自定义前缀时保留完整前缀，后台在该地址下请求 `cpr/link`。
-列表与详情显示已保存的观测。展开账号可查看上游密钥限制，普通账号并发留空时跟随上游有效的正数上限。启用的 OpenAI API Key 账号可点击「刷新额度」重新识别。上游明确关闭共享或不支持互联时，账号显示为 API，重新识别成功后显示 CPR
+展开账号行，点击「账号额度」右上角的链环图标可手动检测 CPR 互联。识别成功后账号显示为 CPR，可在「上游额度」查看上游密钥限制和刷新额度。普通账号并发留空时跟随上游有效的正数上限。上游明确关闭共享或不支持互联时，账号显示为 API
 
 第三方网关通过插件实现相同协议也可被识别，不按软件名称判定兼容。
 上游明确返回 Key 预算耗尽时，下游暂停该账号；后续同步确认允许使用后自动恢复，普通限流冷却独立保留。
@@ -503,7 +518,7 @@ Compose 默认只绑定 `127.0.0.1`。从其他设备访问时，在应用前配
 HTTP 传输不加密，公网部署仍建议使用 HTTPS。
 会话 Cookie 合同见 [管理接口鉴权](../docs/api.md#管理接口)
 
-反向代理应保留客户端发送的 `Authorization`、`x-api-key`、`anthropic-version` 和 `anthropic-beta` 请求头，
+反向代理应保留客户端发送的 `Authorization`、`x-api-key`、`x-goog-api-key`、`anthropic-version` 和 `anthropic-beta` 请求头，
 支持 `/v1/responses` 的 WebSocket Upgrade，并关闭 SSE 响应缓冲。读取超时应覆盖长时间生成任务。
 客户端连接网关的部署地址，不要使用前端开发服务的 `5173/dev/v1`。
 当前应用只支持单副本，不能通过复制容器扩容
@@ -523,7 +538,7 @@ OpenAI Responses 上游 WebSocket 每 25 秒发送 Ping 保活，并回应上游
 下游 Responses WebSocket 每 25 秒发送 Ping，第一条未响应的 Ping 发出后 30 秒没有入站活动即断开；
 接收中的消息字节、Pong 和其他有效入站消息均算活动，慢速上传不必等整帧收齐才刷新探活状态。
 后续 Ping 不延长这次截止，心跳入队及写入最多等待 5 秒。两段心跳各自处理，不跨 WS 转发或转换为 SSE 事件。
-心跳不重置上游业务消息的 `openai.ws_pool.stream_idle_timeout_ms`
+心跳不重置平台设置中的“流式空闲超时”
 
 每条已保存代理可在管理端配置“上游 WS 连接上限”，默认留空、不限制连接数。
 预算限制单个 CPR 进程使用该代理的 OpenAI Responses 上游 WS 总数，关联账号共享，包含建连中、在途、空闲及非池化连接；直连不受影响。
@@ -532,11 +547,16 @@ OpenAI Responses 上游 WebSocket 每 25 秒发送 Ping 保活，并回应上游
 修改上限对后续请求生效，已存在的连接继续计数；调低上限不会强制中断在途或绑定下游 WS 的连接。
 预算仅覆盖宿主原生 OpenAI Responses 连接，插件自建连接及其他 HTTP/WS 流量仍需预留容量
 
-未绑定活跃客户端 WS 的池化连接，归池后按 `openai.ws_pool.idle_timeout_ms` 计时，默认 `300000`（5 分钟，必须大于零）。
+OpenAI 上游连接池始终启用，参数在“平台设置 → 上游 → OpenAI → 连接池”中维护，生效边界见 [连接池设置](../docs/api.md#openai-websocket-连接池)。已有部署若配置了 `openai.ws_pool`，须在平台设置中重新保存所需值，并删除 YAML 中的旧配置
+
+允许回退 HTTP 的 Responses 新链和持久化续接，由平台设置中的“建连等待时间”控制前台等待上游 WS 建连的时长，默认 800 毫秒，可设为 1–15000 毫秒，新请求生效。
+超出预算时，本次请求走 HTTP/SSE，已启动的池化建连在后台继续。高延迟出口可调大该值，代价是仍需回退的请求会等得更久
+
+未绑定活跃客户端 WS 的池化连接，归池后按创建时的“空闲回收时间”计时，默认 `300000`（5 分钟，必须大于零）。
 Ping/Pong 不延长空闲期限；默认每 5 秒扫描，通常在空闲 300～305 秒开始回收，复用前也检查是否到期。
 关闭先停止复用，最多等待 1 秒发送 Close，随后终止并等待 socket 释放，容量在物理连接释放后才归还。
 仍绑定活跃客户端 WS 的连接不受空闲期限约束；客户端退出会释放仍归它所有的上游连接，重新绑定或切到 HTTP 时释放失去用途的旧连接。
-连接总寿命由 `openai.ws_pool.max_age_ms` 控制，默认 55 分钟；到期退出复用，不为清池打断正在生成的响应。
+连接总寿命由创建时的“连接最大寿命”控制，默认 55 分钟；到期退出复用，不为清池打断正在生成的响应。
 满额时优先关闭同代理下最久未使用的普通空闲 WS；在途、建连中和绑定下游 WS 的连接不参与容量淘汰。
 没有可回收连接时等待容量，受原请求期限、客户端取消和连接池关闭约束；无显式请求期限时不会额外设置排队超时。
 被回收连接上的精确续接沿用既有客户端完整回放合同，可能多一次恢复往返
@@ -590,7 +610,7 @@ example.com {
 
 Caddy 与应用同在容器网络时，将回源地址改为 `codex-proxy-rs:8080`。
 合并到已有站点时，将子路径处理放在兜底路由之前，保留浏览器的 `Origin` 和鉴权头。
-管理入口为 `/proxy/`，模型客户端使用 `/proxy/v1`。
+管理入口为 `/proxy/`。在[客户端配置](#客户端配置)表中，将 Base URL 的 `http://127.0.0.1:8080` 替换为 `https://example.com/proxy`
 
 系统在线更新会替换前端资源。子路径部署在 `config.yaml` 的 `host` 下配置
 `system_update.update_repository: null`，通过重新构建镜像升级。
@@ -598,14 +618,38 @@ Caddy 与应用同在容器网络时，将回源地址改为 `codex-proxy-rs:808
 
 ## 客户端配置
 
-在管理端创建客户端密钥。Responses、Chat Completions 和 Anthropic Messages 客户端的 Base URL 见[客户端接入](../README.md#客户端接入)；
-直接发送 HTTP 请求可参考 [Messages 示例](../docs/api.md#messages-请求)
+在管理端创建客户端密钥，将其填入 API 客户端的 API Key 字段。根据客户端自动追加的请求路径选择 Base URL，远程接入时将 `http://127.0.0.1:8080` 替换为网关的 HTTPS 地址
 
-使用 Codex 时，打开「使用密钥」，按操作系统复制 `config.toml`。
+| 客户端自动追加的路径 | Base URL（本机部署） |
+| --- | --- |
+| OpenAI Responses `/responses`、Chat Completions `/chat/completions` | `http://127.0.0.1:8080/v1` |
+| Anthropic Messages `/v1/messages` | `http://127.0.0.1:8080` |
+| Gemini GenAI `/v1beta/models/{model}:generateContent` | `http://127.0.0.1:8080` |
+
+直接发送 HTTP 请求时，参见 [Messages 示例](../docs/api.md#messages-请求)和 [GenAI 接口与鉴权](../docs/api.md#antigravity-客户端原生生成)
+
+在密钥列表点「使用密钥」，或在密钥用量页点「配置」，按平台切换 Codex（OpenAI）、Grok Build（xAI）和 Antigravity，再选择操作系统复制配置。Codex 和 Grok Build 模板使用固定模型，可在复制后改为密钥可用的型号
+
+Antigravity 桌面版与 CLI 共用 `~/.gemini/config/config.json`（Windows 为 `%USERPROFILE%\.gemini\config\config.json`）：
+
+1. 如 CLI 仍登录旧 Google 账号，在 `agy` 中输入 `/logout`，回到登录选择页后按 Ctrl+C 退出
+2. 在 macOS／Linux 用以下命令准备文件。将弹窗中的 JSON 写入空文件；已有配置只合并或更新顶层 `gateway`，保留 `plugins`、`sidecars`、`userSettings` 等字段
+
+   ```sh
+   mkdir -p ~/.gemini/config
+   touch ~/.gemini/config/config.json
+   chmod 600 ~/.gemini/config/config.json
+   ```
+
+3. `gateway.url` 填网关根地址，子路径部署保留部署前缀。使用 `genai` 时客户端会追加 `/v1beta/models`
+4. 完全退出并重新打开桌面版。CLI 可用 `agy models` 查看目录，运行 `agy` 后输入 `/model` 选择模型
+
+使用 Codex 时，按操作系统复制 `config.toml`。
 已有配置先备份，合并后完全退出并重启 Codex。代理密钥由 Provider 配置提供，
 不需要另写 `auth.json`，已有官方登录文件可以保留
 
-管理端生成的 CC Switch 一键导入包含连接信息和当前 Key 的日／周额度查询，默认每 30 分钟刷新。
+点「导入到」后选择 CC Switch，导入当前平台的客户端配置和日／周额度查询，默认每 30 分钟刷新。密钥列表的更多菜单和密钥创建成功弹窗也支持直接导入，可在工具选择框切换平台。
+Antigravity 导入为 CC Switch 的 CLI 供应商卡片，模型使用显示名 `Gemini 4 Neon (High)`，从卡片打开终端即可使用。桌面版和独立启动的 CLI 使用上面的共享网关配置。
 查询地址和凭据随导入生成，在 CC Switch 中修改 Provider 的地址或 Key 后，需重新导入以同步用量查询。
 导入不包含下方模板的远程压缩、异步压缩、原生生图、WebSocket 和语音设置。需要这些设置时，使用下方配置直连 CPR，
 避免 CC Switch 切换或接管后重写 Provider 配置
@@ -620,8 +664,8 @@ Linux/macOS 默认目录为 `~/.codex/`，Windows 为 `%USERPROFILE%\.codex\`；
 
 ```toml
 model_provider = "OpenAI"
-model = "gpt-5.6-terra"
-review_model = "gpt-5.6-terra"
+model = "gpt-6-luna"
+review_model = "gpt-6-luna"
 model_reasoning_effort = "max"
 service_tier = "default"
 # 语音通话控制地址
@@ -683,14 +727,12 @@ Codex OAuth 账号的上游传输方式默认 WS；固定为 SSE 的账号不承
 
 ### 语音通话
 
-Codex 0.164.0 的 `/voice` 通过 Provider 的 `base_url` 创建通话，控制连接另用顶层
-`experimental_realtime_ws_base_url`，不会自动继承 Provider 地址。两者应指向同一网关的 `/v1`，
-使用相同的代理密钥，并确保反向代理允许 WebSocket Upgrade。此设置独立于 Responses 的
-`supports_websockets` 开关
+使用 `/voice` 时，将 Provider 的 `base_url`（创建通话）和顶层 `experimental_realtime_ws_base_url`（控制连接）
+都设为同一网关的 `/v1`，使用同一把客户端密钥。若单独设置了 `experimental_realtime_webrtc_call_base_url`，也要指向该地址。
+顶层设置写在第一个 TOML 表之前，保存后完全退出并重启 Codex
 
-已有配置需把 `experimental_realtime_ws_base_url` 合并到第一个 TOML 表之前，修改后完全退出并重启
-Codex。创建通话成功后仍报 `realtime websocket handshake failed` 时，先检查客户端日志中的
-`connecting realtime websocket` 是否指向网关；若仍为 `api.openai.com`，说明控制连接未经过代理
+反向代理须允许 WebSocket Upgrade，Responses 的 `supports_websockets` 开关不影响语音。
+若通话已创建但报 `realtime websocket handshake failed`，检查客户端日志中 `connecting realtime websocket` 的目标是否为网关
 
 语音使用具备上游权限的 OAuth 账号，音频流由客户端与上游直接传输，路由与限制见
 [Codex Live 语音通话](../docs/api.md#codex-live-语音通话)
@@ -881,15 +923,9 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 
 ## 密码语义
 
-- `admin.default_password` 只在首次创建管理员时使用
-- 已有管理员在「系统设置 → 安全与访问 → 管理员密码」修改登录密码，需要验证当前密码；修改后所有管理员会话失效，使用新密码重新登录
-- PostgreSQL 官方镜像只在空数据目录初始化时使用 `database.password`
-- Redis 在每次容器创建时使用 `redis.password`
-
-已有 PostgreSQL 数据目录后，直接修改 `database.password` 不会修改数据库用户密码，只会导致
-应用无法连接。轮换时必须先在 PostgreSQL 中修改用户密码，再同步更新 `config.yaml`。Redis
-密码变更后需要用新配置重新创建 Redis 和应用容器，不需要删除 Redis 数据目录。
-安排维护窗口，避免应用和 Redis 在过渡期间使用不同密码
+- **管理员**：`admin.default_password` 只在创建首个管理员时使用。已有管理员在「系统设置 → 通用设置 → 管理员密码」验证当前密码后修改，所有管理员会话须重新登录
+- **PostgreSQL**：镜像只在空数据目录初始化时设置 `database.password`。轮换须先修改数据库用户密码，再同步更新 `config.yaml`，否则应用无法连接
+- **Redis**：容器创建时读取 `redis.password`。在维护窗口更新配置并重新创建 Redis 和应用容器，保留数据目录
 
 ## 镜像升级与源码构建
 
@@ -927,15 +963,13 @@ docker compose -f deploy/compose.yaml build codex-proxy-rs
 
 ### 升级前检查
 
-- OpenAI 或 xAI 授权使用已保存代理，且代理的 WebSocket 连接上限非零：升级或回退后，重新发起尚未完成的授权，不复用旧回调或授权码。上限为 `0` 的在途授权和已保存的账号、凭据不受影响
-- Key 配置含 `installationId`：数据库自动转换为 `installationSeed`，API 调用方须使用[当前字段](../docs/api.md#key-客户端身份)。出站安装身份及关联的会话、缓存标识会变化，已有 WebSocket 精确续写需重发完整上下文
-- 数据库或备份含 `accountAutoFreeze*` 设置：升级后错误保护关闭、规则为空，需在管理端重新配置并启用；API 调用方使用 [`accountErrorProtection`](../docs/api.md#账号错误保护)。已有冻结到当前冷却截止后解除，账号并发上限保留，需调整时手动设置
+- OpenAI 或 xAI 的在途授权若因代理 WebSocket 连接上限与保存值不匹配而失败，须重新发起授权，使用新的回调和授权码
+- Key 配置含 `installationId` 时，迁移会将其转为 `installationSeed`。API 调用方使用[安装身份种子](../docs/api.md#key-客户端身份)。这些 Key 的安装身份、会话与缓存标识会变化，WebSocket 精确续写须重发完整上下文
+- 数据库或备份含 `accountAutoFreeze*` 设置时，迁移后错误保护默认关闭、规则为空。需要保护的部署须配置并启用 [`accountErrorProtection`](../docs/api.md#账号错误保护)。已有冻结到期解除，账号并发上限保留原值
 
 ### 版本命名与升级规则
 
-管理端「系统更新」可临时选择通道检查更新，不保存选择，不会自动下载或安装。
-每次打开弹窗按当前运行版本匹配通道：正式版为 Stable，预发行按版本后缀匹配。
-升级并重启后按新运行版本匹配；侧栏更新提示始终使用当前运行通道。预发行编号 `N` 从 1 开始递增
+侧栏按运行通道提示更新。「系统更新」弹窗默认使用该通道，可临时切换，检查不会触发下载或安装。预发行编号 `N` 从 1 开始递增
 
 | 通道 | 命名示例 | 接收的版本 |
 | --- | --- | --- |
@@ -945,9 +979,7 @@ docker compose -f deploy/compose.yaml build codex-proxy-rs
 | Alpha | `X.Y.Z-alpha.N` | Alpha、Beta、RC、正式版 |
 | Exp | `X.Y.Z-exp.N` | 同一轮实验中编号更高的 exp，仅实验实例可选 |
 
-普通通道在同一大版本内持续接收更高版本，包括后续小版本和补丁版本的预发行。
-切换通道不会降级，Stable 候选也必须高于当前运行版本。
-下载、安装或待重启期间不能切换通道
+普通通道只接收同一大版本内高于运行版本的候选，包括表中允许的小版本和补丁预发行。下载、安装或待重启期间不能切换通道
 
 更新器读取更新仓库 `main` 分支的 `release/version.yaml`。`version` 是源码构建版本，只有 `published` 中当前大版本和通道对应的版本才参与更新检查
 
@@ -960,10 +992,7 @@ docker compose -f deploy/compose.yaml build codex-proxy-rs
 exp 不进入正式版、alpha、beta 或 rc，普通实例也不能选择 Exp。
 从 exp 切换正式版时需先备份，在目标版本的独立数据库中迁移业务数据，不能直接复用或整库还原实验数据库
 
-版本大小遵循 [SemVer](https://semver.org/)，构建元数据 `+...` 不参与比较。未知预发行标识不提供在线更新。
-更新器先过滤不允许的目标，再选择版本最高的候选；其他通道或更高大版本领先，不影响当前发行线的更新。
-只有当前官方构建满足在线更新条件且存在允许安装的新版本时，才返回“有可用更新”。否则不显示更新标记、
-其他通道的版本及发布说明，手动检查显示“当前没有可用更新”。检查失败单独报告，不能当作没有更新
+更新器按 [SemVer](https://semver.org/) 选取允许的最高版本，忽略构建元数据 `+...`。未知预发行标识不支持在线更新。无候选时，手动检查显示“当前没有可用更新”，检查失败单独提示
 
 alpha、beta、rc、exp 在 GitHub 标记为 Pre-release，不覆盖 GitHub Latest 或镜像 `latest`。
 升级前确认 PostgreSQL 满足目标版本的[部署要求](#部署结构)。可连续升级的发行线与约束见[迁移冻结规则](../backend/migrations/README.md#冻结规则)
@@ -1031,27 +1060,21 @@ Release 必须提供当前 OS/架构的 `codex-proxy-rs_<version>_<os>_<arch>.ta
 | `plugins/official/plugin-release-manifest.json` | 随平台安装包和镜像分发，记录宿主版本、提交与支持的插件合同 |
 | 可执行文件同目录的 `plugins/official` | 随受信宿主发行物部署的只读目录，与二进制、Web 资源成套更新或恢复 |
 
-- 下载更新时校验发行身份，插件合同不兼容不阻止安装。点击重启时检查已安装目标版本，列出不兼容插件的名称和原因；确认后重启，不兼容实例保持未启动，启用配置、绑定、密钥和私有数据保留
-- 回滚同样在重启前提示插件兼容风险，启动时重新检查，不改写持久启用配置。更新或回滚期间的并发配置变更会阻止切换，文件替换失败或取消时恢复整组文件
+- 更新和回滚时校验发行身份。插件版本不兼容仍可安装，重启前列出受影响的插件和原因，由管理员确认。并发配置变更阻止切换，文件替换失败或取消时恢复整组文件
 - 非空官方清单中的包经身份、平台和摘要校验后幂等导入；导入不确认信任、不创建配置、不启用，也不删除旧包。管理员确认信任后才执行默认配置流程；重复摘要保留首次安装出处
 - `sealed` 是构建封口标记，不是密码学签名。普通上传、URL 或 GitHub 安装不能获得 `builtin` 身份，独立教学示例也不例外
 
-宿主启动检查覆盖管理页更新、Docker 与手工替换二进制。不兼容实例不挂载任何能力或故障占位，其额外认证和拦截停止生效，宿主原生认证继续执行。
-宿主范围或能力版本不匹配时，可在插件页确认风险后尝试本次启动；清单、RPC、平台或包完整性错误不能绕过。具体操作见[插件故障处理](../docs/plugins.md#故障处理)
+所有部署在启动时检查插件兼容性。不兼容实例保持未启动，保留配置、绑定、密钥和私有数据。原生认证继续执行，插件提供的认证和拦截不生效。可确认的版本风险与须更换包的错误见[插件故障处理](../docs/plugins.md#故障处理)
 
 部署须保留完整的二进制、Web 资源与官方插件目录；不要手动修改制品元数据或迁移 checksum 绕过校验。
 插件安装包必须匹配宿主 OS 和架构，部署前需验证目标平台的插件运行与上游调用，不能只以打包成功判断可用
 
 ## 备份与恢复
 
-管理端 S3/R2 提供业务备份；需要完整请求历史时，另做 PostgreSQL 整库备份或基础备份与 WAL 归档
-
-不要在 PostgreSQL 写入期间直接复制数据目录作为一致性备份
-
 | 需要保留的内容 | 备份方式 |
 | --- | --- |
 | 账号、Key、设置、插件、已用额度与用量汇总 | 管理端 S3/R2 业务备份 |
-| 完整请求、诊断和审计历史 | 独立整库备份，或停库后备份 `.runtime/postgres` |
+| 完整请求、诊断和审计历史 | PostgreSQL 整库备份、基础备份与 WAL 归档，或停库后备份 `.runtime/postgres` |
 | 部署配置与凭据 | 单独备份 `deploy/config.yaml` 及 Compose 自定义配置 |
 | 应用日志与已启用的 OAuth 恢复记录 | 单独备份 `.runtime/logs`，不包含在数据库归档中 |
 | 会话锚点与节点运行文件 | 按需备份 `.runtime/data` |
@@ -1064,9 +1087,7 @@ OpenAI 主动额度重置卡及消费结果由上游持有，不属于本地备�
 ### 备份内容与限制
 
 业务归档为 `.sql.gz`，保留完整数据库结构和迁移记录，但不包含请求明细、诊断与审计日志、
-逐请求费用去重记录和可重建的统计明细。Key 当前日、周的边界与已用额度独立保留。
-恢复后，已有窗口可继续使用；更改边界时不能重算恢复前的消费，以恢复后开始的新周期接续即可。
-从未记录费用历史完整范围的版本升级时，宿主以库中最早留存的费用判断可重算范围；没有费用事件时采用升级时间
+逐请求费用去重记录和可重建的统计明细。归档保留 Key 当前日、周的窗口边界与已用额度。恢复后可沿用原窗口，更改边界须从恢复后的新周期开始
 
 原生用量按 UTC 小时保留全局请求数、成功/失败数、Token 和实际费用，每小时至多一行；
 插件维护的用量贡献按其原维度保留。原生汇总只覆盖备份快照中已发布且尚未被历史清理撤销的统计，

@@ -44,6 +44,7 @@ export interface AccountOAuthStartResponse {
 
 export interface AccountImportSettings {
   codexOnly?: boolean
+  platformIcon?: string
   name?: string
   notes?: string
   enabled: boolean
@@ -70,7 +71,6 @@ interface CreateAccountImportTaskParam {
 }
 
 interface AccountOAuthStartParam {
-  outboundProxyUrl?: string
   outboundProxyId?: string
   provider: string
   name: string
