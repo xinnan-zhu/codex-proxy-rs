@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AccountGroupRef, AccountModelAccess } from '@/api'
+import type { Account, AccountGroupRef, AccountModelAccess } from '@/api'
 
 import { ZFormItem, ZInput, ZSegmented, ZTextarea } from '@codex-proxy/ui'
 import { computed } from 'vue'
@@ -18,12 +18,12 @@ withDefaults(defineProps<{
   endpoint?: string | null
   accountId?: string
   provider?: string
-  modelAccountId?: string
+  modelAccount?: Pick<Account, 'id' | 'provider'>
   preserveProxy?: boolean
   preserveModelAccess?: boolean
   showScheduling?: boolean
-  proxyError?: string
   showCodexOnly?: boolean
+  connectionSharesSchedulingRow?: boolean
   showPlatformIcon?: boolean
   namePlaceholder?: string
   notesPlaceholder?: string
@@ -72,10 +72,10 @@ const schedulingMode = computed({
       </ZFormItem>
       <PlatformIconField v-if="showPlatformIcon" v-model="platformIcon" :provider="provider" :disabled="disabled" />
     </div>
-    <!-- 凭据字段占整行，末组连接选项与并发、权重共用一行 -->
+    <!-- 凭据字段占整行，只有带末组连接选项的编辑器与并发、权重共用一行 -->
     <slot name="connection" />
 
-    <div class="grid gap-4.5" :class="[$slots.connection ? 'sm:col-span-2 md:col-span-1' : 'sm:col-span-2', (showScheduling || $slots.scheduling) ? 'sm:grid-cols-3' : 'sm:grid-cols-2']">
+    <div class="grid gap-4.5" :class="[connectionSharesSchedulingRow ? 'sm:col-span-2 md:col-span-1' : 'sm:col-span-2', (showScheduling || $slots.scheduling) ? 'sm:grid-cols-3' : 'sm:grid-cols-2']">
       <slot name="scheduling">
         <ZFormItem v-if="showScheduling" :label="t('accounts.scheduling.scheduling')">
           <ZSegmented v-model="schedulingMode" class="w-full" :aria-label="t('accounts.scheduling.switchAccountSchedule')" :options="schedulingOptions" :disabled="disabled" />
@@ -105,7 +105,7 @@ const schedulingMode = computed({
       </ZFormItem>
     </div>
 
-    <AccountModelAccessField v-model="modelAccess" class="sm:col-span-2" form-prop="modelAccess" :account-id="modelAccountId ?? accountId" :image-model-presets="providerAccounts(provider)?.imageModelPresets" :disabled="disabled" :allow-preserve="preserveModelAccess" />
+    <AccountModelAccessField v-model="modelAccess" class="sm:col-span-2" form-prop="modelAccess" :account-id="modelAccount?.id ?? accountId" :provider="modelAccount?.provider ?? provider" :image-model-presets="providerAccounts(provider)?.imageModelPresets" :disabled="disabled" :allow-preserve="preserveModelAccess" />
 
     <ZFormItem class="sm:col-span-2" :label="t('accounts.scheduling.groupLabel')">
       <AccountGroupCheckboxGrid

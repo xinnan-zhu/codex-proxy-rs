@@ -1,6 +1,7 @@
 //! OpenAI 请求、响应与 transport 观测事实归一化
 
 use super::*;
+use crate::transport::CodexRateLimitObservation;
 
 pub(super) fn endpoint_requested_model(
     payload: &gateway_core::operation::RawJsonPayload,
@@ -34,26 +35,40 @@ pub(super) struct OpenAiResponseObservationState {
     requested_service_tier: Option<String>,
     upstream_service_tier: Option<String>,
     rate_limit_headers: Vec<(String, String)>,
+    quota_credits_used: bool,
     timings: ProviderResponseTimings,
     terminal: Option<OpenAiResponseTerminal>,
 }
 
 pub(super) struct OpenAiPassiveQuotaObservation {
-    rate_limits: Vec<ParsedRateLimits>,
+    rate_limits: Vec<CodexRateLimitObservation>,
 }
 
 impl OpenAiPassiveQuotaObservation {
-    pub(super) fn new(headers: Vec<(String, String)>) -> Self {
+    pub(super) fn new(
+        headers: Vec<(String, String)>,
+        observed_at: Option<std::time::SystemTime>,
+    ) -> Self {
         Self {
-            rate_limits: parse_rate_limit_headers(&headers).into_iter().collect(),
+            rate_limits: observed_at
+                .and_then(|observed_at| {
+                    parse_rate_limit_headers(&headers).map(|rate_limits| {
+                        CodexRateLimitObservation {
+                            rate_limits,
+                            observed_at,
+                        }
+                    })
+                })
+                .into_iter()
+                .collect(),
         }
     }
 
-    pub(super) fn observe(&mut self, updates: &[ParsedRateLimits]) {
+    pub(super) fn observe(&mut self, updates: &[CodexRateLimitObservation]) {
         self.rate_limits.extend_from_slice(updates);
     }
 
-    pub(super) fn rate_limits(&self) -> &[ParsedRateLimits] {
+    pub(super) fn rate_limits(&self) -> &[CodexRateLimitObservation] {
         &self.rate_limits
     }
 }
@@ -69,6 +84,7 @@ impl OpenAiResponseObservationState {
         response: &CodexBackendStreamingResponse,
         request: &CodexResponsesRequest,
     ) -> Self {
+        let rate_limit_headers = selected_observation_headers(&response.rate_limit_headers);
         Self {
             transport: response.transport,
             diagnostics: response.diagnostics.clone(),
@@ -79,7 +95,8 @@ impl OpenAiResponseObservationState {
             stream: request.stream(),
             requested_service_tier: normalize_service_tier(request.service_tier()),
             upstream_service_tier: None,
-            rate_limit_headers: selected_observation_headers(&response.rate_limit_headers),
+            quota_credits_used: headers_used_quota_credits(&rate_limit_headers),
+            rate_limit_headers,
             timings: openai_response_timings(
                 &response.transport_metrics,
                 &response.response_metadata,
@@ -203,6 +220,9 @@ impl OpenAiResponseObservationState {
                 changed = true;
             }
         }
+        if changed {
+            self.quota_credits_used = headers_used_quota_credits(&self.rate_limit_headers);
+        }
         changed
     }
 
@@ -259,6 +279,9 @@ impl OpenAiResponseObservationState {
             Value::Bool(self.response_metadata.reasoning_included),
         );
         metadata.insert("stream".to_owned(), Value::Bool(self.stream));
+        if self.quota_credits_used {
+            metadata.insert("quotaCreditsUsed".to_owned(), Value::Bool(true));
+        }
         metadata.insert(
             "rateLimitHeaders".to_owned(),
             json!(self.rate_limit_headers),
@@ -468,6 +491,13 @@ pub(super) const fn json_value_kind(value: Option<&Value>) -> &'static str {
     }
 }
 
+fn headers_used_quota_credits(headers: &[(String, String)]) -> bool {
+    !headers.is_empty()
+        && parse_rate_limit_headers(headers)
+            .as_ref()
+            .is_some_and(crate::credential::response_used_quota_credits)
+}
+
 pub(super) fn selected_observation_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
     headers
         .iter()
@@ -493,17 +523,19 @@ pub(super) fn insert_first_timing(target: &mut Option<u64>, started_at: Instant)
 
 pub(super) async fn take_rate_limit_updates(
     updates: Option<&CodexRateLimitUpdates>,
-) -> Vec<ParsedRateLimits> {
+) -> Vec<CodexRateLimitObservation> {
     let Some(updates) = updates else {
         return Vec::new();
     };
     std::mem::take(&mut *updates.lock().await)
 }
 
-pub(super) fn rate_limit_update_headers(updates: &[ParsedRateLimits]) -> Vec<(String, String)> {
+pub(super) fn rate_limit_update_headers(
+    updates: &[CodexRateLimitObservation],
+) -> Vec<(String, String)> {
     updates
         .iter()
-        .flat_map(rate_limits_to_header_pairs)
+        .flat_map(|observation| rate_limits_to_header_pairs(&observation.rate_limits))
         .collect()
 }
 
@@ -532,7 +564,7 @@ pub(super) fn terminal_response_is_incomplete(events: &[ProviderEvent]) -> bool 
 pub(super) async fn synchronize_passive_quota(
     quota: &CodexCredentialQuotaService,
     account: &ProviderAccount,
-    rate_limits: &[ParsedRateLimits],
+    rate_limits: &[CodexRateLimitObservation],
     request_used_quota: bool,
 ) {
     if rate_limits.is_empty() {
@@ -554,9 +586,13 @@ pub(super) async fn synchronize_passive_quota_headers(
     quota: &CodexCredentialQuotaService,
     account: &ProviderAccount,
     headers: &[(String, String)],
+    observed_at: Option<std::time::SystemTime>,
     image_endpoint: bool,
     request_used_quota: bool,
 ) {
+    let Some(observed_at) = observed_at else {
+        return;
+    };
     let parsed = if image_endpoint {
         gateway_protocol::openai::events::parse_image_rate_limit_headers(headers)
     } else {
@@ -566,7 +602,10 @@ pub(super) async fn synchronize_passive_quota_headers(
         synchronize_passive_quota(
             quota,
             account,
-            std::slice::from_ref(&rate_limits),
+            &[CodexRateLimitObservation {
+                rate_limits,
+                observed_at,
+            }],
             request_used_quota,
         )
         .await;
@@ -701,7 +740,7 @@ pub(super) const fn accepts_backend_transport(
 
 pub(super) fn codex_request_context<'a>(
     request: &'a CodexResponsesRequest,
-    request_id: &'a str,
+    context: &'a AttemptContext,
     account: &'a ProviderAccount,
     installation_id: &'a str,
     authorization: &'a SecretString,
@@ -713,7 +752,8 @@ pub(super) fn codex_request_context<'a>(
         trace: None,
         authorization: authorization.expose_secret(),
         account_id: account.upstream_account_id(),
-        request_id,
+        request_id: context.request_id().as_str(),
+        client_api_key_id: Some(context.client_api_key_ref()),
         turn_state: request.turn_state.as_deref(),
         turn_metadata: request.turn_metadata.as_deref(),
         version: request.version.as_deref(),
@@ -870,6 +910,27 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
             "This account only allows Codex official clients",
             None,
+            None,
+        )),
+        CredentialSelectionError::WebSocketUnavailable { quota_exhausted } => provider_error(
+            ProviderErrorKind::NoEligibleAccount,
+            UpstreamSendState::NotSent,
+        )
+        .with_diagnostic(
+            ProviderDiagnostic::new(if *quota_exhausted {
+                "WebSocket 账号额度耗尽，HTTP/SSE 账号不符合本次传输要求"
+            } else {
+                "请求需要上游 WebSocket，HTTP/SSE 账号不符合本次传输要求"
+            })
+            .with_classification("account_selection", "websocket_account_unavailable"),
+        )
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            if *quota_exhausted {
+                "WebSocket-compatible accounts have exhausted their quota; HTTP/SSE-only accounts cannot serve this request. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            } else {
+                "This request requires an upstream WebSocket, but no compatible account is available. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            },
+            Some("websocket_account_unavailable".to_owned()),
             None,
         )),
         CredentialSelectionError::QuotaExhausted => provider_error(

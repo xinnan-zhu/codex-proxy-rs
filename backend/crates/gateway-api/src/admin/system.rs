@@ -94,12 +94,14 @@ struct UpdateProxyView {
 #[serde(rename_all = "camelCase")]
 struct SystemVersionView {
     version: String,
+    instance_id: String,
+    restart_supported: bool,
     git_sha: String,
     build_time: String,
     deployment_mode: String,
     deployment_mode_label: String,
     update_channel: String,
-    latest_version: String,
+    latest_version: Option<String>,
     has_update: bool,
     update_cached: bool,
     update_warning: Option<String>,
@@ -110,6 +112,8 @@ impl From<SystemVersion> for SystemVersionView {
         Self {
             deployment_mode_label: deployment_mode_label(&version.deployment_mode).to_owned(),
             version: version.version,
+            instance_id: version.instance_id,
+            restart_supported: version.restart_supported,
             git_sha: version.git_sha,
             build_time: version.build_time,
             deployment_mode: version.deployment_mode,
@@ -127,7 +131,7 @@ impl From<SystemVersion> for SystemVersionView {
 struct SystemUpdateDetailView {
     policy: SystemUpdatePolicy,
     current_version: String,
-    latest_version: String,
+    latest_version: Option<String>,
     has_update: bool,
     deployment_mode: String,
     deployment_mode_label: String,

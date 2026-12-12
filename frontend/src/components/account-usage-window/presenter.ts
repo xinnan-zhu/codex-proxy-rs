@@ -129,8 +129,8 @@ export function resolveAccountUsageWindowPresentation(
   const definition = variantDefinitions[input.variant]
   const localUsage = accountLocalUsage(input.window?.localUsage)
   const mode = usageWindowMode(input.window, localUsage)
-  const quotaLocalUsageDisplay = localTokenDisplay(localUsage)
-  const quotaLocalUsageVisible = input.showLocalValue && Boolean(quotaLocalUsageDisplay)
+  const tokens = quotaWindowTokens(input.window)
+  const quotaLocalUsageVisible = input.showLocalValue && (tokens?.total ?? 0) > 0
   const localRequestDisplay = requestCountDisplay(localUsage)
   const localRequestValueVisible = input.showLocalValue
     && typeof localUsage?.requestCount === 'number'
@@ -162,7 +162,7 @@ export function resolveAccountUsageWindowPresentation(
     quota: {
       valueVisible: typeof input.window?.usedPercent === 'number'
         && (input.variant !== 'compact' || input.window.usedPercent > 0),
-      localUsageDisplay: quotaLocalUsageDisplay,
+      localUsageDisplay: tokens?.display,
       localUsageVisible: quotaLocalUsageVisible,
       barStyle: quota?.barStyle,
       barClass: quota?.barClass,
@@ -242,23 +242,22 @@ function usageWindowMode(
   return window ? 'quota' : 'unknown'
 }
 
-function localTokenDisplay(localUsage: AccountLocalUsage | null) {
-  const total = localUsage?.totalTokens
-  if (typeof total !== 'number' || total <= 0)
-    return ''
+export function quotaWindowTokens(window: AccountQuotaWindow | undefined) {
+  const usage = window?.localUsage
+  if (!isRecord(usage) || !finiteNumber(usage.totalTokens) || usage.totalTokens < 0)
+    return null
 
-  const display = localUsage?.totalTokensDisplay
-  if (typeof display === 'string' && display.trim())
-    return display.trim()
-  return formatInteger(total)
+  const display = typeof usage.totalTokensDisplay === 'string' && usage.totalTokensDisplay.trim()
+  return { total: usage.totalTokens, display: display || formatInteger(usage.totalTokens) }
 }
 
 export function quotaWindowDetails(window: AccountQuotaWindow) {
-  const localUsage = accountLocalUsage(window.localUsage)
-  const tokenDisplay = localTokenDisplay(localUsage) || null
+  const tokens = quotaWindowTokens(window)
+  const tokenDisplay = tokens && tokens.total > 0
+    ? tokens.display
+    : null
   const amountDisplay = window.amount?.usedDisplay ?? null
-  const showZeroTokens = !window.amount && localUsage?.totalTokens === 0
-  const consumptionTokens = showZeroTokens ? '0' : tokenDisplay
+  const consumptionTokens = window.amount ? tokenDisplay : tokens?.display
   const consumption = [
     amountDisplay,
     consumptionTokens && `${consumptionTokens} ${t('common.units.tokens')}`,
@@ -339,6 +338,40 @@ function remainingDurationDisplay(milliseconds: number) {
       : t('accounts.fork.hours', { hours })
   }
   return t('accounts.fork.minutes', { minutes })
+}
+
+// 仅展示未到期的重置倒计时；过期或缺失时返回 null，回退到原始重置时间
+export function formatQuotaResetCountdown(resetAt: string | null | undefined, nowMs: number) {
+  if (!resetAt)
+    return null
+
+  const targetMs = Date.parse(resetAt)
+  if (!Number.isFinite(targetMs))
+    return null
+
+  const diffMs = targetMs - nowMs
+  if (diffMs <= 0)
+    return null
+
+  const totalMinutes = Math.floor(diffMs / 60_000)
+  if (totalMinutes < 1)
+    return t('accounts.quota.resetCountdown.soon')
+
+  const days = Math.floor(totalMinutes / 1_440)
+  const hours = Math.floor((totalMinutes % 1_440) / 60)
+  const minutes = totalMinutes % 60
+
+  if (days > 0) {
+    return hours > 0
+      ? t('accounts.quota.resetCountdown.daysHours', { days, hours })
+      : t('accounts.quota.resetCountdown.days', { days })
+  }
+  if (hours > 0) {
+    return minutes > 0
+      ? t('accounts.quota.resetCountdown.hoursMinutes', { hours, minutes })
+      : t('accounts.quota.resetCountdown.hours', { hours })
+  }
+  return t('accounts.quota.resetCountdown.minutes', { minutes })
 }
 
 const quotaLimitLabels = new Map([

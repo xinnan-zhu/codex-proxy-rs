@@ -27,7 +27,12 @@ const emit = defineEmits<{
 const { t } = useI18n({ useScope: 'global' })
 
 const open = defineModel<boolean>({ required: true })
-const connectionComponent = computed(() => providerAccounts(props.account?.provider)?.connectionEditor)
+const connectionComponent = computed(() => {
+  const editor = providerAccounts(props.account?.provider)?.connectionEditor
+  return editor?.authenticationKinds.includes(props.account?.authenticationKind ?? '')
+    ? editor.component
+    : undefined
+})
 const connection = useTemplateRef<AccountConnectionForm>('connectionEditor')
 const notes = defineModel<string>('notes', { required: true })
 const name = defineModel<string>('name', { required: true })
@@ -107,6 +112,7 @@ async function requestSave() {
         :groups-loading="groupsLoading"
         :disabled="saving"
         :show-scheduling="false"
+        :connection-shares-scheduling-row="!!connectionComponent && providerAccounts(account.provider)?.connectionEditor?.sharesSchedulingRow"
         show-platform-icon
         :current-proxy-id="account.outboundProxyId"
         :endpoint="account.outboundProxyEndpoint"
@@ -121,6 +127,7 @@ async function requestSave() {
             :account="account"
             :open="open"
             :disabled="saving"
+            v-bind="providerAccounts(account.provider)?.apiKeyFormProps"
           />
         </template>
       </AccountSettingsFields>

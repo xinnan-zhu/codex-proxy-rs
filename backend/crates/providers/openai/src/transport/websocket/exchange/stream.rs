@@ -10,10 +10,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::super::{
-    pool::{
-        CodexWebSocketConnectionMetadata, PooledWebSocketConnection, WebSocketContinuationState,
-        WebSocketPoolLease,
-    },
+    continuation::WebSocketContinuationState,
+    pool::{CodexWebSocketConnectionMetadata, PooledWebSocketConnection, WebSocketPoolLease},
     pump::{
         PumpExitReason, PumpedWebSocket, WebSocketConnectionObservation, transport_metric_reason,
     },
@@ -365,7 +363,11 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
         }
         let terminal = match reduced.action {
             ExchangeAction::RateLimits(rate_limits) => {
-                rate_limit_updates.lock().await.push(rate_limits);
+                let observation = crate::transport::CodexRateLimitObservation {
+                    rate_limits,
+                    observed_at: std::time::SystemTime::now(),
+                };
+                rate_limit_updates.lock().await.push(observation);
                 continue;
             }
             ExchangeAction::Forward { terminal } => terminal,

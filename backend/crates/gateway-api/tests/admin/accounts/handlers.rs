@@ -255,6 +255,18 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
                 last_error_message: None,
             };
             let mut item = account_page_item(facts, now, "oauth");
+            let model_until = now + Duration::seconds(8);
+            item.model_cooldowns = vec![gateway_core::provider_ports::ProviderScopedCooldown::new(
+                gateway_core::account::ProviderAccountId::new(item.account.id.clone()).unwrap(),
+                gateway_core::account::CredentialRevision::new(
+                    item.account.credential_revision.get(),
+                )
+                .unwrap(),
+                gateway_core::provider_ports::ProviderCooldownScope::upstream_model(
+                    gateway_core::routing::UpstreamModelId::new("gpt-5.4").unwrap(),
+                ),
+                model_until.into(),
+            )];
             if kind.is_error_protection() {
                 item.protection_rules = vec![gateway_core::account::AccountProtectionMatch {
                     id: "removed-rule".to_owned(),
@@ -278,6 +290,14 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
             let body = to_bytes(response.into_body(), 32768).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let quota = &value["data"]["items"][0]["quota"];
+            assert_eq!(
+                quota["modelRateLimits"],
+                serde_json::json!([{
+                    "model": "gpt-5.4",
+                "until": zone.local(model_until).to_rfc3339(),
+                    "untilDisplay": zone.local(model_until).format("%Y-%m-%d %H:%M:%S").to_string(),
+                }])
+            );
             if kind.is_error_protection() {
                 assert_eq!(quota["rateLimitReason"], "error_protection");
                 assert_eq!(
@@ -361,6 +381,7 @@ async fn account_quota_refresh_time_uses_server_clock_and_deployment_timezone() 
             ),
         ] {
             *fixture.provider_quota.lock().unwrap() = Some(ProviderQuota {
+                daily_used_percent: None,
                 paused_windows: Vec::new(),
                 upstream: None,
                 plan_type: None,
@@ -411,6 +432,7 @@ fn account_page_item(
     use gateway_core::account::resolve_account_status;
 
     AccountPageItem {
+        model_cooldowns: Vec::new(),
         platform_icon: None,
         protection_rules: Vec::new(),
         account: AccountRecord {
@@ -468,6 +490,11 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let now = Utc::now();
+    let reset_at = now + chrono::TimeDelta::days(6);
+    let reset_display = gateway_core::time::DeploymentTimeZone::default()
+        .local(reset_at)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
     let facts = AccountStatusFacts {
         quota_paused: false,
         enabled: true,
@@ -555,7 +582,7 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
                     local_usage_attribution: QuotaLocalUsageAttribution::Unavailable,
                     window_seconds: Some(604_800),
                     used_percent: Some(25.0),
-                    reset_at: Some(now + chrono::TimeDelta::days(6)),
+                    reset_at: Some(reset_at),
                     limit_reached: false,
                     local_usage: None,
                     provider_data: None,
@@ -593,6 +620,9 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
             let window = &value["data"]["items"][0]["quota"]["windows"][0];
             assert!(window["localUsage"].is_null());
             assert_eq!(window["usedPercent"], 25.0);
+            let raw = window["resetAt"].as_str().unwrap();
+            assert_eq!(chrono::DateTime::parse_from_rfc3339(raw).unwrap(), reset_at);
+            assert_eq!(window["resetAtDisplay"], reset_display);
         }
         assert_eq!(usage["cachedInputTokens"], serde_json::json!(read));
         assert_eq!(usage["cacheWriteInputTokens"], serde_json::json!(write));
@@ -640,14 +670,22 @@ async fn connection_update_requires_admin_and_validates_before_calling_the_servi
         "connection":{"baseUrl":"https://api.example.invalid/v1", "transport":"http"}
     });
     for (authenticated, transport, oauth, expected) in [
-        (false, "http", false, StatusCode::UNAUTHORIZED),
-        (true, "invalid", false, StatusCode::BAD_REQUEST),
+        (false, Some("http"), false, StatusCode::UNAUTHORIZED),
+        (true, Some("invalid"), false, StatusCode::BAD_REQUEST),
         // 夹具没有凭据 Store，合法输入必须进入服务，不能按普通设置静默保存
-        (true, "http", false, StatusCode::SERVICE_UNAVAILABLE),
-        (true, "http", true, StatusCode::SERVICE_UNAVAILABLE),
+        (true, Some("http"), false, StatusCode::SERVICE_UNAVAILABLE),
+        (true, Some("http"), true, StatusCode::SERVICE_UNAVAILABLE),
+        (true, None, false, StatusCode::SERVICE_UNAVAILABLE),
     ] {
         let mut input = input.clone();
-        input["connection"]["transport"] = serde_json::json!(transport);
+        if let Some(transport) = transport {
+            input["connection"]["transport"] = serde_json::json!(transport);
+        } else {
+            input["connection"]
+                .as_object_mut()
+                .unwrap()
+                .remove("transport");
+        }
         if oauth {
             input["connection"]
                 .as_object_mut()

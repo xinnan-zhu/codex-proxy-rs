@@ -32,6 +32,7 @@ export interface AccountQuotaWindow {
   usedPercentDisplay: string
   limitReached: boolean
   localUsage?: unknown
+  resetAt: string | null
   resetAtDisplay: string
 }
 
@@ -47,6 +48,7 @@ export interface AccountProtectionRule {
 }
 
 export interface AccountQuota {
+  modelRateLimits: { model: string, until: string, untilDisplay: string }[]
   refreshedAt: string | null
   refreshedAtRelative: RelativeTimeView | null
   refreshedAtDisplay: string
@@ -149,6 +151,7 @@ export interface AccountQuotaBucketSettings {
 
 export interface Account {
   codexOnly: boolean
+  scheduleDuty?: 'onDuty' | 'offDuty' | 'quotaReached'
   platformIcon?: string | null
   quotaSettings: Record<string, AccountQuotaBucketSettings>
   autoUseQuotaCredits: boolean

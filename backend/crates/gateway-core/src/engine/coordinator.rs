@@ -1203,7 +1203,6 @@ where
                 .with_lease_metadata(Arc::clone(&self.lease_metadata))
                 .with_response_control(self.response_control.clone())
                 .with_request_profile(self.request_profiles.get(candidate.provider()).cloned())
-                .with_fast_mode(self.plan.fast_mode_for(&candidate))
                 .with_prompt_rewrite_rules(self.plan.prompt_rewrite_rules(candidate.provider()))
                 .with_pricing(self.plan.pricing())
                 .with_request_location(self.plan.request_location().cloned())
@@ -1484,7 +1483,7 @@ where
             && let Some(original) = self.last_retryable_failure.take()
         {
             // 迁移只改变客户端恢复指令；失败分类、发送事实与运维正文仍属于原请求
-            error = original.with_client_recovery_from(error);
+            error = original.with_client_recovery_from(error, &self.last_retryable_failure_events);
             self.last_retryable_failure_events.clear();
         }
         let kind = error.kind();

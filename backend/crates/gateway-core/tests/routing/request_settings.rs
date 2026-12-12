@@ -53,7 +53,7 @@ fn policy_with_profiles(
         Arc::new(
             FrozenAccountScope::new(Arc::default(), ClientRoutingScope::all_accounts())
                 .with_request_profiles(overrides)
-                .with_fast_mode(FastMode::Disabled)
+                .with_fast_mode_override(Some(FastMode::Disabled))
                 .with_model_fast_modes(
                     serde_json::from_value(json!({"openai":{id:"enabled"}})).unwrap(),
                 ),
@@ -156,7 +156,7 @@ fn scope_changes_recompute_defaults_and_inherit_only_explicit_overrides() {
     values.runtime = values
         .runtime
         .with_model_mappings(BTreeMap::from([("alias".into(), "model".into())]));
-    values.fast_mode = FastMode::Default;
+    values.fast_mode = Some(FastMode::Default);
     values.client_limits = RateLimits::unlimited();
     values.timeout_ms = Some(90_000);
     let changed = original.replace_execution(&values, "plugin").unwrap();
@@ -171,14 +171,17 @@ fn scope_changes_recompute_defaults_and_inherit_only_explicit_overrides() {
         parent_values.runtime.request_profiles(),
         &profiles(&[("openai", "parent"), ("xai", "second")])
     );
-    assert_eq!(parent_values.fast_mode, FastMode::Default);
+    assert_eq!(parent_values.fast_mode, Some(FastMode::Default));
     let effective_parent = rebased.apply_policy(parent);
     let provider = ProviderKind::new("openai").unwrap();
     assert_eq!(
         effective_parent.account_scope().model_fast_modes().resolve(
             &provider,
             "parent",
-            effective_parent.account_scope().fast_mode()
+            effective_parent
+                .account_scope()
+                .fast_mode_override()
+                .unwrap()
         ),
         FastMode::Default
     );
@@ -197,7 +200,7 @@ fn scope_changes_recompute_defaults_and_inherit_only_explicit_overrides() {
         child_values.runtime.request_profiles(),
         &profiles(&[("openai", "child"), ("xai", "second")])
     );
-    assert_eq!(child_values.fast_mode, FastMode::Disabled);
+    assert_eq!(child_values.fast_mode, Some(FastMode::Disabled));
     let effective_child = child_settings.apply_policy(child.clone());
     assert_eq!(
         effective_child.account_scope().model_fast_modes().resolve(
@@ -223,6 +226,81 @@ fn scope_changes_recompute_defaults_and_inherit_only_explicit_overrides() {
         original.execution_values().unwrap().timeout_ms,
         Some(60_000)
     );
+}
+
+#[test]
+fn group_fast_policy_survives_settings_resolution_until_explicitly_overridden() {
+    use gateway_core::{
+        account::ProviderAccountId,
+        routing::{AccountGroupId, RoutingGroupSnapshot, RuntimeAccount, RuntimeAccountDirectory},
+    };
+    let group = AccountGroupId::new(format!("grp_{:032x}", 1)).unwrap();
+    let account = ProviderAccountId::new("acct_group_fast").unwrap();
+    let provider = ProviderKind::new("openai").unwrap();
+    let scope = Arc::new(FrozenAccountScope::new(
+        Arc::new(
+            RuntimeAccountDirectory::new(BTreeMap::from([(
+                account.clone(),
+                RuntimeAccount::new(provider.clone(), [group.clone()].into()),
+            )]))
+            .with_group_fast_modes([(group.clone(), FastMode::Disabled)].into()),
+        ),
+        ClientRoutingScope::restricted(
+            vec![RoutingGroupSnapshot::new(group.clone(), "Standard".into())],
+            [group].into(),
+            [provider].into(),
+        )
+        .unwrap(),
+    ));
+    let key = |name: &str| {
+        ClientPolicy::new(
+            ClientApiKeyId::new(name).unwrap(),
+            PlaintextClientApiKey::new(format!("fixture-{name}")).unwrap(),
+            scope.clone(),
+            true,
+            RateLimits::unlimited(),
+        )
+    };
+    let parent = key("parent");
+    let settings = RequestSettings::new(snapshot(1, "host")).with_execution(&parent, None);
+    assert_eq!(settings.execution_values().unwrap().fast_mode, None);
+    let resolved = |settings: &RequestSettings, key| {
+        settings
+            .apply_policy(key)
+            .account_scope()
+            .fast_mode_for_account(&account, "model")
+    };
+    assert_eq!(resolved(&settings, parent.clone()), FastMode::Disabled);
+    let unchanged = settings
+        .replace_execution(&settings.execution_values().unwrap(), "pass-through")
+        .unwrap();
+    assert_eq!(resolved(&unchanged, parent.clone()), FastMode::Disabled);
+
+    let mut values = settings.execution_values().unwrap();
+    values.fast_mode = Some(FastMode::Default);
+    let direct_default = settings
+        .replace_execution(&values, "follow-client")
+        .unwrap();
+    assert_eq!(resolved(&direct_default, parent.clone()), FastMode::Default);
+    values.fast_mode = Some(FastMode::Enabled);
+    let enabled = settings.replace_execution(&values, "force-fast").unwrap();
+    assert_eq!(resolved(&enabled, parent.clone()), FastMode::Enabled);
+    values.fast_mode = Some(FastMode::Default);
+    let default = enabled.replace_execution(&values, "follow-client").unwrap();
+    assert_eq!(resolved(&default, parent.clone()), FastMode::Default);
+    values.fast_mode = None;
+    let cleared = default.replace_execution(&values, "group-policy").unwrap();
+    assert_eq!(resolved(&cleared, parent.clone()), FastMode::Disabled);
+    assert_eq!(
+        cleared.inspect()["execution"]["fast_mode"]["value"],
+        serde_json::Value::Null
+    );
+    let child = key("child");
+    assert_eq!(
+        resolved(&default.with_execution(&child, None), child),
+        FastMode::Disabled
+    );
+    assert_eq!(resolved(&settings, parent), FastMode::Disabled);
 }
 
 #[test]

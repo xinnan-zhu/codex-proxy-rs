@@ -4,6 +4,7 @@ use super::{AntigravityProvider, candidates::Project};
 use crate::transport::unsent;
 use futures::StreamExt;
 use gateway_core::{
+    account::AccountEligibilityPolicy,
     engine::{
         AttemptContext,
         provider::{
@@ -14,8 +15,13 @@ use gateway_core::{
     operation::Operation,
     upstream::{UpstreamSendState, UpstreamTransport},
 };
-use gateway_protocol::genai::GENAI_PROTOCOL;
+use gateway_protocol::{chat_completions::CHAT_PROTOCOL, genai::GENAI_PROTOCOL};
 use std::{sync::Arc, time::Instant};
+
+enum Resource {
+    CloudCode(crate::transport::CloudCodeClient),
+    GenAi(crate::transport::GenAiClient),
+}
 
 impl AntigravityProvider {
     pub(super) async fn execute_native(
@@ -27,7 +33,7 @@ impl AntigravityProvider {
             Operation::Generate(_)
                 if matches!(
                     request.operation().protocol(),
-                    GENAI_PROTOCOL | gateway_protocol::chat_completions::CHAT_PROTOCOL
+                    GENAI_PROTOCOL | CHAT_PROTOCOL
                 ) => {}
             Operation::CountTokens(count)
                 if matches!(count.payload().protocol(), GENAI_PROTOCOL | "token-count") => {}
@@ -42,22 +48,38 @@ impl AntigravityProvider {
         let affinity =
             super::affinity::session_key(request.operation(), ctx.client_api_key_ref(), &model);
         let search = request.candidate().uses_dedicated_web_search();
+        let method = if matches!(request.operation(), Operation::CountTokens(_)) {
+            "countTokens"
+        } else {
+            "generateContent"
+        };
         let selected = self
-            .select_account(&model, &ctx, affinity.as_ref(), search)
+            .select_account(&model, &ctx, affinity.as_ref(), search, method)
             .await?;
         let selection = ProviderSelectionObservation::new(
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             selected.capacity,
         );
-        let profile = ctx
-            .request_profile()
-            .map(crate::profile::ClientProfile::from_frozen)
-            .transpose()
-            .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
-            .unwrap_or_else(|| crate::profile::default_profile(&self.release));
-        let resource = self
-            .clients
-            .client(&self.origin, &selected.account, &profile)?;
+        let resource = match &selected.material {
+            crate::credential::Authentication::OAuth(_) => {
+                let profile = ctx
+                    .request_profile()
+                    .map(crate::profile::ClientProfile::from_frozen)
+                    .transpose()
+                    .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
+                    .unwrap_or_else(|| crate::profile::default_profile(&self.release));
+                Resource::CloudCode(self.clients.client(
+                    &self.origin,
+                    &selected.account,
+                    &profile,
+                )?)
+            }
+            crate::credential::Authentication::ApiKey(material) => Resource::GenAi(
+                self.clients
+                    .genai(material.base_url.clone(), &selected.account)?,
+            ),
+        };
+        let native_api = matches!(resource, Resource::GenAi(_));
         let metadata = ProviderCallMetadata::new(
             self.kind.clone(),
             model.clone(),
@@ -94,10 +116,17 @@ impl AntigravityProvider {
                     return Err(ProviderError::invalid_request("Middleware changed the required web search after model selection."));
                 }
                 let (operation, translator, count_translator) = if matches!(operation, Operation::CountTokens(_)) {
-                    let (operation, translator) = super::count::prepare(operation, &terminal_context)?;
+                    let (operation, translator) = super::count::prepare(operation, &terminal_context, native_api.then_some(model.as_str()))?;
                     (operation, None, translator)
                 } else {
-                    let (operation, translator) = super::chat::prepare(operation, &terminal_context, affinity.as_ref())?;
+                    let session = affinity.as_ref().filter(|_| !native_api);
+                    let replay = match (&selected.project, session) {
+                        (Project::Catalog(project), Some(session)) if operation.protocol() == CHAT_PROTOCOL && model.as_str().starts_with("gemini-") && !search => {
+                            Some(super::chat_replay::Replay::new(feedback.replay.clone(), session, &selected.account, project))
+                        }
+                        _ => None,
+                    };
+                    let (operation, translator) = super::chat::prepare(operation, &terminal_context, session, replay)?;
                     (operation, translator, None)
                 };
                 let headers = crate::transport::request_headers(&operation, headers, selected.account_switch);
@@ -115,6 +144,7 @@ impl AntigravityProvider {
                 };
                 let body = operation.middleware_body().map_err(|_| unsent(Kind::InvalidRequest))?;
                 let translated_chat = translator.is_some();
+                let native_error = !translated_chat && count_translator.is_none();
                 let events = async_stream::try_stream! {
                     if cancellation.is_cancelled() {
                         Err(unsent(Kind::Cancelled))?;
@@ -122,7 +152,13 @@ impl AntigravityProvider {
                     if deadline.is_elapsed() {
                         Err(unsent(Kind::Timeout))?;
                     }
+                    let error_token = selected.material.token().to_owned();
                     let record_failure = async |error| {
+                        let error = match terminal_context.account_eligibility() {
+                            AccountEligibilityPolicy::BypassForDiagnostic => crate::transport::connection_test_error(error, &error_token),
+                            AccountEligibilityPolicy::Enforce => crate::transport::client_error(error, &error_token, native_error),
+                            _ => error,
+                        };
                         feedback.record_failure(&selected.account, &model, records_account_feedback, error).await
                     };
                     let response = tokio::select! {
@@ -130,7 +166,14 @@ impl AntigravityProvider {
                         _ = cancellation.cancelled() => Err(ProviderError::new(Kind::Cancelled, UpstreamSendState::Ambiguous)),
                         _ = deadline.wait() => Err(ProviderError::new(Kind::Timeout, UpstreamSendState::Ambiguous)),
                         response = async {
-                            let token = &selected.material.access_token;
+                            let token = selected.material.token();
+                            let resource = match &resource {
+                                Resource::GenAi(resource) => {
+                                    let action = if counted { "countTokens" } else if stream { "streamGenerateContent" } else { "generateContent" };
+                                    return resource.execute(model.as_str(), token, &body, action, &headers).await;
+                                }
+                                Resource::CloudCode(resource) => resource,
+                            };
                             if counted {
                                 return resource.count_tokens(token, &body, &headers).await;
                             }
@@ -138,6 +181,7 @@ impl AntigravityProvider {
                                 Project::Catalog(project) => project,
                                 // 固定探测使用该账号实际授权的项目，包括尚无公开目录的停用账号
                                 Project::Discover => resource.account_info(token).await?.project,
+                                Project::GenAi => return Err(unsent(Kind::ProviderInfrastructureUnavailable)),
                             };
                             let mode = if search {
                                 crate::transport::GenerateMode::WebSearch
@@ -155,10 +199,12 @@ impl AntigravityProvider {
                     };
                     let context = crate::transport::ResponseContext {
                             stream, model: model.clone(), deadline, cancel: cancellation,
-                            token: selected.material.access_token, pricing, started_at,
+                            token: selected.material.into_token(), pricing, started_at,
                         };
                     let mut events: gateway_core::engine::provider::EventStream = if counted {
                         Box::pin(crate::transport::count_events(response, context))
+                    } else if native_api {
+                        Box::pin(crate::transport::genai_events(response, context))
                     } else {
                         Box::pin(crate::transport::events(response, context))
                     };

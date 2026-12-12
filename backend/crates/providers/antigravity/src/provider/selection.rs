@@ -4,7 +4,7 @@ use super::{
     AntigravityProvider,
     candidates::{CandidatePool, Project},
 };
-use crate::{credential::Material, transport::unsent};
+use crate::{credential::Authentication, transport::unsent};
 use gateway_admin::model::provider_credentials::resolve_observed_plan;
 use gateway_core::{
     account::{
@@ -29,7 +29,7 @@ use std::time::Duration;
 pub(super) struct SelectedAccount {
     pub(super) account: ProviderAccount,
     pub(super) capacity: Option<AccountCapacitySnapshot>,
-    pub(super) material: Material,
+    pub(super) material: Authentication,
     pub(super) snapshot: AccountHistorySnapshot,
     pub(super) project: Project,
     pub(super) lease: Box<dyn ProviderLeaseGuard>,
@@ -51,9 +51,11 @@ impl AntigravityProvider {
         ctx: &AttemptContext,
         affinity_key: Option<&ProviderSessionAffinityKey>,
         search: bool,
+        method: &'static str,
     ) -> Result<SelectedAccount, ProviderError> {
         let policy = ctx.account_selection_policy();
-        let select = |queue| self.select_with_queue(model, ctx, queue, affinity_key, search);
+        let select =
+            |queue| self.select_with_queue(model, ctx, queue, affinity_key, search, method);
         let result = match select(policy.queue_policy()).await {
             Err(SelectionError::Queue(reason)) if ctx.required_account().is_none() => {
                 policy
@@ -86,6 +88,7 @@ impl AntigravityProvider {
         queue: ConcurrencyQueuePolicy,
         affinity_key: Option<&ProviderSessionAffinityKey>,
         search: bool,
+        method: &'static str,
     ) -> Result<SelectedAccount, SelectionError> {
         let mut waiting = CapacityWait::new(
             &self.waiting,
@@ -106,7 +109,7 @@ impl AntigravityProvider {
                 mut projects,
                 mut quotas,
                 mut selection,
-            } = self.load_candidates(model, ctx, search).await?;
+            } = self.load_candidates(model, ctx, search, method).await?;
             let affinity = match affinity_key.filter(|_| !ctx.is_diagnostic_required_account()) {
                 Some(key) => Some(ProviderSessionAffinityState::new(
                     key,
@@ -128,6 +131,7 @@ impl AntigravityProvider {
                         .insert(candidate.account.id().clone());
                 }
             }
+            selection.prefer_retained_shift_owner(&accounts);
             let binding_eligible = affinity
                 .as_ref()
                 .is_some_and(|affinity| affinity.binding_eligible(&accounts, &selection));
@@ -328,7 +332,7 @@ impl AntigravityProvider {
         &self,
         account: &ProviderAccount,
         ctx: &AttemptContext,
-    ) -> Result<(ProviderAccount, Material), ProviderError> {
+    ) -> Result<(ProviderAccount, Authentication), ProviderError> {
         let current = self
             .credentials
             .current(account.id())
@@ -339,7 +343,7 @@ impl AntigravityProvider {
         {
             return Err(unsent(Kind::NoEligibleAccount));
         }
-        let material = self.credentials.material(&current)?;
+        let material = self.credentials.authentication(&current)?;
         Ok((current.account, material))
     }
 }

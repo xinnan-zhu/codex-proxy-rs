@@ -30,8 +30,8 @@ use wiremock::{
     matchers::{body_partial_json, header, method, path},
 };
 
-fn frozen_profile() -> OpaqueProviderData {
-    Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null}))).unwrap().resolve("9.9.9").frozen()
+pub(super) fn frozen_profile() -> OpaqueProviderData {
+    Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null}))).unwrap().resolve("9.9.9", None).frozen()
 }
 
 async fn released(fixture: &Fixture) {
@@ -456,16 +456,86 @@ async fn disabled_account_probe_discovers_its_own_project_on_first_poll() {
 }
 
 #[tokio::test]
+async fn connection_probe_reports_google_rejection_without_verification_links() {
+    let details = json!([{
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": "VALIDATION_REQUIRED",
+        "metadata": {"validation_error_message": "Complete SMS verification.", "validation_url": "https://accounts.example.test/verify?nonce=private"}
+    }]);
+    for (status, body, reason, message) in [
+        (401, json!({}), None, None),
+        (
+            403,
+            json!({"error":{"status":"PERMISSION_DENIED","message":"Access denied."}}),
+            None,
+            Some("Access denied."),
+        ),
+        (
+            403,
+            json!({"error":{"status":"PERMISSION_DENIED","message":"Verify your account to continue.","details":details}}),
+            Some("VALIDATION_REQUIRED"),
+            Some("Complete SMS verification."),
+        ),
+        (
+            403,
+            json!({"error":{"message":"fixture-access","details":details}}),
+            None,
+            None,
+        ),
+    ] {
+        let upstream = MockServer::start().await;
+        Mock::given(path("/v1internal:loadCodeAssist"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        let fixture = Fixture::new(&upstream.uri());
+        let account = fixture
+            .store
+            .primary()
+            .loaded
+            .lock()
+            .unwrap()
+            .account
+            .id()
+            .clone();
+        let error = fixture
+            .provider
+            .clone()
+            .execute(
+                request(false),
+                diagnostic_context(AccountProbeTarget::ConnectionTest(account)),
+            )
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .expect_err("Google rejected the project lookup");
+        assert_eq!(error.upstream_status(), Some(status));
+        let visible = error.client_visible_upstream_error();
+        assert_eq!(visible.and_then(|e| e.code()), reason);
+        assert_eq!(visible.map(|e| e.message()), message);
+        assert_eq!(
+            visible.and_then(|e| e.error_type()),
+            message.map(|_| "PERMISSION_DENIED")
+        );
+        assert!(error.client_visible_upstream_response().is_none());
+        released(&fixture).await;
+    }
+}
+
+#[tokio::test]
 async fn recovery_probe_does_not_mutate_credentials_cooldowns_or_scheduling_feedback() {
     for (status, kind) in [
         (401, ProviderErrorKind::Unauthorized),
+        (403, ProviderErrorKind::PermissionDenied),
         (429, ProviderErrorKind::RateLimited),
     ] {
         let upstream = MockServer::start().await;
         mock_project(&upstream).await;
         Mock::given(path("/v1internal:generateContent"))
             .and(body_partial_json(json!({"project":"probe-project"})))
-            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "30"))
+            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "30").set_body_json(if status == 403 {json!({"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED"}]}})} else {json!({})}))
             .expect(1)
             .mount(&upstream)
             .await;
@@ -491,6 +561,17 @@ async fn recovery_probe_does_not_mutate_credentials_cooldowns_or_scheduling_feed
         assert_eq!(error.upstream_status(), Some(status));
         assert!(!fixture.store.expired.load(Ordering::SeqCst));
         assert!(fixture.store.cooldowns.lock().unwrap().is_empty());
+        assert_eq!(
+            fixture
+                .store
+                .primary()
+                .loaded
+                .lock()
+                .unwrap()
+                .account
+                .credential_state(),
+            CredentialState::Ready
+        );
         assert_eq!(
             fixture
                 .feedback
@@ -706,6 +787,7 @@ async fn chat_direct_genai_keeps_json_sse_usage_and_releases_the_native_lease() 
     for streaming in [false, true] {
         let fixture = Fixture::new(&upstream.uri());
         let mut body = json!({"model":"fixture-model","stream":streaming,"messages":[{"role":"user","content":"hello"}],"max_completion_tokens":100,"reasoning_effort":"high","temperature":0.3,"top_p":0.8,"tools":[{"type":"function","function":{"name":"pwd","parameters":{"type":"object"}}}],"tool_choice":"required","response_format":{"type":"json_schema","json_schema":{"name":"result","schema":{"type":"object"}}}});
+        body["stop"] = json!(["END", " STOP"]);
         body["messages"].as_array_mut().unwrap().insert(
             0,
             json!({"role":"system","content":"Preserve the caller's project rules."}),
@@ -808,6 +890,10 @@ async fn chat_direct_genai_keeps_json_sse_usage_and_releases_the_native_lease() 
             json!([{"text": if streaming { "Apply the caller's project rules." } else { "Preserve the caller's project rules." }}])
         );
         assert_eq!(body["request"]["generationConfig"]["maxOutputTokens"], 100);
+        assert_eq!(
+            body["request"]["generationConfig"]["stopSequences"],
+            json!(["END", " STOP"])
+        );
         assert_eq!(
             body["request"]["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             24576

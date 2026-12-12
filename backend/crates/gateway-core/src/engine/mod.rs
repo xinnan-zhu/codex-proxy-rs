@@ -18,12 +18,14 @@ pub mod policy;
 pub mod probe;
 mod prompt_rewrite;
 pub mod provider;
+mod recent_request_persistence;
 pub mod response_control;
 pub mod upstream_adapter;
 
 use crate::lifecycle::{Deadline, LeaseGuard};
 
 pub use coordinator::{AttemptCoordinator, ResponseExecutionSession};
+pub use recent_request_persistence::RecentRequestPersistence;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -328,7 +330,6 @@ pub struct RequestAttemptContext {
     prompt_rewrite_rules: Option<Arc<crate::settings::prompt_rewrite::ProviderPromptRules>>,
     pricing: Arc<crate::metering::PricingOverrides>,
     request_profile: Option<crate::account::OpaqueProviderData>,
-    fast_mode: FastMode,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     openai_request_settings: crate::settings::OpenAiRequestSettings,
     request_location: Option<crate::account::RequestLocation>,
@@ -424,12 +425,6 @@ impl RequestAttemptContext {
     }
 
     #[must_use]
-    pub const fn with_fast_mode(mut self, fast_mode: FastMode) -> Self {
-        self.fast_mode = fast_mode;
-        self
-    }
-
-    #[must_use]
     pub fn with_privacy(
         mut self,
         privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
@@ -487,7 +482,6 @@ impl RequestAttemptContext {
             request_profile: None,
             prompt_rewrite_rules: None,
             pricing: Arc::default(),
-            fast_mode: FastMode::Default,
             openai_websocket_pool: Default::default(),
             openai_request_settings: Default::default(),
             request_location: None,
@@ -753,8 +747,14 @@ impl AttemptContext {
     }
 
     #[must_use]
-    pub const fn fast_mode(&self) -> FastMode {
-        self.request.fast_mode
+    pub fn fast_mode_for_account(
+        &self,
+        account: &ProviderAccountId,
+        upstream_model: &str,
+    ) -> FastMode {
+        self.account_scope().map_or(FastMode::Default, |scope| {
+            scope.fast_mode_for_account(account, upstream_model)
+        })
     }
 
     #[must_use]

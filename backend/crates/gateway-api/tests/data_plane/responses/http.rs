@@ -1416,7 +1416,7 @@ async fn streaming_bad_request_preserves_extended_error_fields_before_and_after_
                     Some(b"application/json".to_vec()),
                     Bytes::from(json!({"error": error}).to_string()),
                 )
-                .with_headers(headers(&[("retry-after", "7")])),
+                .with_headers(headers(&[("retry-after", "7"), ("retry-after-ms", "7012")])),
             )
     };
     let immediate = FakeSession::streaming(
@@ -1447,7 +1447,7 @@ async fn streaming_bad_request_preserves_extended_error_fields_before_and_after_
         .find(|event| event.event.as_deref() == Some("response.failed"))
         .unwrap();
     let payload: Value = serde_json::from_str(&failed.data).unwrap();
-    error["headers"] = json!({"retry-after": "7"});
+    error["headers"] = json!({"retry-after": "7", "retry-after-ms":"7012"});
     assert_eq!(payload["response"]["error"], error);
     assert!(bytes.ends_with(b"data: [DONE]\n\n"));
 }
@@ -2214,14 +2214,13 @@ async fn streaming_upstream_wire_failure_should_not_be_rewritten_as_a_gateway_er
 
 #[tokio::test]
 async fn streaming_upstream_error_event_should_be_translated_to_response_failed_for_sse() {
-    for (error_type, code, client_code, kind, client_status, keeps_retry_after) in [
+    for (error_type, code, client_code, kind, client_status) in [
         (
             "service_unavailable_error",
             "server_is_overloaded",
             "server_error",
             ProviderErrorKind::UpstreamCapacityUnavailable,
             503,
-            false,
         ),
         (
             "rate_limit_error",
@@ -2229,7 +2228,6 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
             "turn_rate_limit_exceeded",
             ProviderErrorKind::RateLimited,
             429,
-            true,
         ),
     ] {
         let trace = Arc::new(Trace::default());
@@ -2306,16 +2304,17 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
             .find(|event| event.event.as_deref() == Some("response.failed"))
             .expect("translated response.failed event");
         let failed: Value = serde_json::from_str(&failed.data).expect("response.failed JSON");
-        let mut expected = json!({
+        let expected = json!({
             "type": "response.failed",
             "status": client_status,
-            "headers": {"x-request-id": "req_test"},
+            "headers": {"Retry-After": "24", "retry-after-ms": "24000", "x-request-id": "req_test"},
             "response": {
                 "id": "resp_test",
                 "model": "public-model",
                 "status": "failed",
                 "error": {
                     "type": error_type,
+                    "headers": {"retry-after": "24", "retry-after-ms": "24000"},
                     "code": client_code,
                     "message": "Our servers are currently overloaded. Please try again later.",
                     "param": null,
@@ -2326,11 +2325,6 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
             "sequence_number": 2,
             "future_event_field": {"keep": true}
         });
-        if keeps_retry_after {
-            expected["headers"]["Retry-After"] = json!("24");
-            expected["headers"]["retry-after-ms"] = json!("24000");
-            expected["response"]["error"]["headers"] = json!({"retry-after": "24"});
-        }
 
         assert_eq!(
             (
@@ -2346,18 +2340,38 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
 }
 
 #[tokio::test]
-async fn streaming_capacity_error_after_commit_offers_client_retry() {
-    for code in ["server_is_overloaded", "slow_down"] {
-        let trace = Arc::new(Trace::default());
-        let error = ProviderError::new(
+async fn streaming_errors_after_commit_preserve_upstream_retry_headers() {
+    for (kind, code, expected) in [
+        (
             ProviderErrorKind::UpstreamCapacityUnavailable,
-            UpstreamSendState::Sent,
-        )
-        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
-            "busy",
-            Some(code.to_owned()),
-            Some("service_unavailable_error".to_owned()),
-        ));
+            "server_is_overloaded",
+            "server_error",
+        ),
+        (
+            ProviderErrorKind::UpstreamCapacityUnavailable,
+            "slow_down",
+            "server_error",
+        ),
+        (
+            ProviderErrorKind::QuotaExhausted,
+            "previous_response_not_found",
+            "previous_response_not_found",
+        ),
+    ] {
+        let trace = Arc::new(Trace::default());
+        let error = ProviderError::new(kind, UpstreamSendState::Sent)
+            .with_client_visible_upstream_response(
+                ClientVisibleUpstreamResponse::new(400, None, Bytes::new()).with_headers(vec![
+                    ProviderResponseHeader::new("Retry-After", Bytes::from_static(b"309")),
+                    ProviderResponseHeader::new("retry-after-ms", Bytes::from_static(b"309001")),
+                    ProviderResponseHeader::new("x-unrelated", Bytes::from_static(b"omit")),
+                ]),
+            )
+            .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+                "busy",
+                Some(code.to_owned()),
+                Some("service_unavailable_error".to_owned()),
+            ));
         let session = FakeSession::streaming(
             Arc::clone(&trace),
             vec![
@@ -2377,7 +2391,11 @@ async fn streaming_capacity_error_after_commit_offers_client_retry() {
             .find(|event| event.event.as_deref() == Some("response.failed"))
             .expect("failed event");
         let failed: Value = serde_json::from_str(&failed.data).expect("JSON");
-        assert_eq!(failed["response"]["error"]["code"], "server_error");
+        assert_eq!(failed["response"]["error"]["code"], expected);
+        assert_eq!(
+            failed["response"]["error"]["headers"],
+            json!({"retry-after": "309", "retry-after-ms": "309001"})
+        );
         assert_eq!(failed["response"]["error"]["message"], "busy");
         assert_eq!(text.matches("event: response.failed").count(), 1);
         assert!(text.ends_with("data: [DONE]\n\n"));
@@ -3283,6 +3301,12 @@ async fn response_ids_are_provider_and_client_independent() {
         (&[("x-request-id", "upstream-primary")], "upstream-primary"),
         (&[("x-oai-request-id", "upstream-alias")], "upstream-alias"),
         (
+            &[("x-openai-request-id", "upstream-openai")],
+            "upstream-openai",
+        ),
+        (&[("x-ms-request-id", "upstream-ms")], "upstream-ms"),
+        (&[("cf-ray", "trace-only")], MODEL_REQUEST_ID),
+        (
             &[
                 ("x-request-id", "upstream-primary"),
                 ("x-oai-request-id", "upstream-alias"),
@@ -3297,6 +3321,22 @@ async fn response_ids_are_provider_and_client_independent() {
             "upstream-alias",
         ),
         (&[("x-request-id", "")], MODEL_REQUEST_ID),
+        (
+            &[
+                ("x-request-id", "é"),
+                ("x-oai-request-id", " "),
+                ("x-openai-request-id", ""),
+                ("x-ms-request-id", "upstream-ms"),
+            ],
+            "upstream-ms",
+        ),
+        (
+            &[
+                ("x-openai-request-id", "upstream-openai"),
+                ("x-ms-request-id", "upstream-ms"),
+            ],
+            "upstream-openai",
+        ),
     ];
     for provider in ["openai", "xai"] {
         for streaming in [false, true] {
@@ -3325,6 +3365,11 @@ async fn response_ids_are_provider_and_client_independent() {
                 assert_eq!(response.status(), StatusCode::OK);
                 assert_eq!(response.headers()["x-request-id"], *expected);
                 assert_eq!(response.headers()["x-gateway-request-id"], MODEL_REQUEST_ID);
+                for (name, value) in *upstream_headers {
+                    if *name != "x-request-id" {
+                        assert_eq!(response.headers()[*name].as_bytes(), value.as_bytes());
+                    }
+                }
                 assert!(
                     !to_bytes(response.into_body(), 64 * 1024)
                         .await
@@ -3341,7 +3386,12 @@ async fn failure_ids_prefer_the_actual_error_over_session_headers() {
     let admin = crate::admin::AdminTestFixture::new().await.services;
     for provider in ["openai", "xai"] {
         for streaming in [false, true] {
-            for upstream_headers in [vec![], headers(&[("x-oai-request-id", "actual-error")])] {
+            for upstream_headers in [
+                vec![],
+                headers(&[("x-oai-request-id", "actual-error")]),
+                headers(&[("x-openai-request-id", "actual-error")]),
+                headers(&[("x-ms-request-id", "actual-error")]),
+            ] {
                 let expected = if upstream_headers.is_empty() {
                     MODEL_REQUEST_ID
                 } else {
@@ -3349,7 +3399,7 @@ async fn failure_ids_prefer_the_actual_error_over_session_headers() {
                 };
                 let raw =
                     Bytes::from_static(br#"{"error":{"message":"synthetic upstream detail"}}"#);
-                let error =
+                let mut error =
                     ProviderError::new(ProviderErrorKind::InvalidRequest, UpstreamSendState::Sent)
                         .with_client_visible_upstream_response(
                             ClientVisibleUpstreamResponse::new(
@@ -3359,12 +3409,25 @@ async fn failure_ids_prefer_the_actual_error_over_session_headers() {
                             )
                             .with_headers(upstream_headers),
                         );
+                if expected == "actual-error" {
+                    // 最终响应头优先于错误对象中残留的旧观测 ID
+                    error = error.with_upstream_request_id(OpaqueUpstreamValue::new("stale-fact"));
+                }
                 let session = failed_session(streaming, EngineError::Provider(error))
-                    .with_response_headers(headers(&[("x-request-id", "earlier-session")]));
+                    .with_response_headers(headers(&[
+                        ("x-request-id", "earlier-session"),
+                        ("x-openai-request-id", "earlier-openai"),
+                        ("x-ms-request-id", "earlier-ms"),
+                    ]));
                 let response = response(&admin, provider, session, streaming).await;
                 assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
                 assert_eq!(response.headers()["x-request-id"], expected);
                 assert_eq!(response.headers()["x-gateway-request-id"], MODEL_REQUEST_ID);
+                for name in ["x-openai-request-id", "x-ms-request-id"] {
+                    if let Some(value) = response.headers().get(name) {
+                        assert_eq!(value, "actual-error");
+                    }
+                }
                 assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), raw);
             }
 
@@ -3376,12 +3439,16 @@ async fn failure_ids_prefer_the_actual_error_over_session_headers() {
                 .with_response_headers(headers(&[
                     ("x-request-id", "earlier-session"),
                     ("x-oai-request-id", "earlier-alias"),
+                    ("x-openai-request-id", "earlier-openai"),
+                    ("x-ms-request-id", "earlier-ms"),
                 ]));
             let response = response(&admin, provider, session, streaming).await;
             assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
             assert_eq!(response.headers()["x-request-id"], "body-read-error");
             assert_eq!(response.headers().get_all("x-request-id").iter().count(), 1);
             assert!(response.headers().get("x-oai-request-id").is_none());
+            assert!(response.headers().get("x-openai-request-id").is_none());
+            assert!(response.headers().get("x-ms-request-id").is_none());
             assert_eq!(response.headers()["x-gateway-request-id"], MODEL_REQUEST_ID);
         }
     }
@@ -3396,12 +3463,16 @@ async fn local_execution_failure_uses_the_existing_model_id() {
                 failed_session(streaming, EngineError::Deadline).with_response_headers(headers(&[
                     ("x-request-id", "opening-primary"),
                     ("x-oai-request-id", "opening-alias"),
+                    ("x-openai-request-id", "opening-openai"),
+                    ("x-ms-request-id", "opening-ms"),
                     ("x-codex-turn-state", "retained-turn-state"),
                 ]));
             let response = response(&admin, provider, session, streaming).await;
             assert_eq!(response.headers()["x-request-id"], MODEL_REQUEST_ID);
             assert_eq!(response.headers()["x-gateway-request-id"], MODEL_REQUEST_ID);
             assert!(response.headers().get("x-oai-request-id").is_none());
+            assert!(response.headers().get("x-openai-request-id").is_none());
+            assert!(response.headers().get("x-ms-request-id").is_none());
             assert_eq!(
                 response.headers()["x-codex-turn-state"],
                 "retained-turn-state"

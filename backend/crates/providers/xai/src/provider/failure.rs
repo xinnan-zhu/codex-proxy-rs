@@ -165,7 +165,7 @@ pub(super) async fn recover_or_record_failure(
     if !session.allows_account_state_mutation() {
         return error;
     }
-    if error.requires_credential_recovery() && !recovery_attempted {
+    if !session.is_api_key() && error.requires_credential_recovery() && !recovery_attempted {
         return match recovery
             .recover_unauthorized(session.account_id(), session.credential_revision())
             .await
@@ -411,6 +411,9 @@ pub(super) fn map_selection_error(error: GrokSessionSelectorError) -> ProviderEr
 
 fn selection_failure(error: &GrokSessionSelectorError) -> ProviderError {
     let (kind, retry_after, message, code) = match error {
+        GrokSessionSelectorError::OffDutyContinuation => {
+            return super::continuation::invalid_continuation();
+        }
         GrokSessionSelectorError::QueueRejected(error) => {
             return provider_error(error.provider_kind(), UpstreamSendState::NotSent);
         }

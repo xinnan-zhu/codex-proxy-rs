@@ -1052,8 +1052,12 @@ async fn usage_route_projects_request_facts_and_billing() {
         .expect("usage records")
         .push(UsageListRecord {
             platform_icon: None,
+            rate_limit_headers: None,
+            quota_credits_used: false,
             provider_account_upstream_peer: None,
             has_upstream_error: false,
+            upstream_error_message: None,
+            retry_after_ms: None,
             error_code: None,
             error_message: None,
             error_kind: None,
@@ -1157,6 +1161,8 @@ async fn usage_route_projects_request_facts_and_billing() {
         failed.upstream_status_code = Some(429);
         failed.error_code = Some("server_error".to_owned());
         failed.error_message = Some("The upstream service is temporarily unavailable.".to_owned());
+        failed.upstream_error_message = Some("Retry once capacity is available.".to_owned());
+        failed.retry_after_ms = Some(30_000);
         records.push(failed);
         let mut closed = records[0].clone();
         closed.id = "request_ws_closed".to_owned();
@@ -1172,6 +1178,7 @@ async fn usage_route_projects_request_facts_and_billing() {
         agy.provider_account_plan_type = Some("g1-pro-tier".to_owned());
         agy.provider_account_plan_type_display = Some("Pro subscription".to_owned());
         records.push(agy);
+        records[0].quota_credits_used = true;
     }
     let response = observability::router::<AdminTestState>()
         .with_state(fixture.state())
@@ -1191,6 +1198,9 @@ async fn usage_route_projects_request_facts_and_billing() {
         .expect("usage response body");
     let value: serde_json::Value = serde_json::from_slice(&body).expect("usage response JSON");
 
+    assert_eq!(value["data"]["items"][0]["quotaCreditsUsed"], true);
+    assert_eq!(value["data"]["items"][3]["quotaCreditsUsed"], false);
+    assert!(value["data"]["items"][0].get("rateLimitHeaders").is_none());
     assert_eq!(value["data"]["items"][5]["accountPlanType"], "g1-pro-tier");
     assert_eq!(
         value["data"]["items"][5]["accountPlanTypeDisplay"],
@@ -1199,6 +1209,11 @@ async fn usage_route_projects_request_facts_and_billing() {
     assert!(value["data"]["items"][0]["errorCode"].is_null());
     assert!(value["data"]["items"][0]["errorMessage"].is_null());
     assert_eq!(value["data"]["items"][3]["errorCode"], "server_error");
+    assert_eq!(
+        value["data"]["items"][3]["upstreamErrorMessage"],
+        "Retry once capacity is available."
+    );
+    assert_eq!(value["data"]["items"][3]["retryAfterMs"], 30_000);
     assert_eq!(value["data"]["items"][3]["clientStatusCode"], 503);
     assert_eq!(value["data"]["items"][3]["upstreamStatusCode"], 429);
     assert_eq!(value["data"]["items"][3]["errorOrigin"], "upstream");
@@ -2142,6 +2157,9 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
         assert_eq!(status, StatusCode::OK, "{kind}: {value}");
         let accounts = value["data"]["accountUsage"].as_array().unwrap();
         assert_eq!(accounts.len(), 5);
+        let window = &accounts[3]["usageWindow"];
+        assert_eq!(window.get("resetAt"), Some(&serde_json::Value::Null));
+        assert_eq!(window["resetAtDisplay"], "—");
         for (account, (metric, raw, last_used_at)) in accounts.iter().zip([
             ("tokens", Some(2_000), Some(now)),
             ("tokens", Some(0), None),

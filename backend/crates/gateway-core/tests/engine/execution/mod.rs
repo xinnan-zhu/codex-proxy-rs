@@ -2471,11 +2471,14 @@ impl Provider for PolicySelectingProvider {
         .with_scheduling(None, AccountWeight::new(100).unwrap());
         let candidates = [AccountCandidate {
             inherited_concurrency: None,
+            planned_weekly_reset: None,
             account,
             signals: AccountRuntimeSignals {
                 in_flight: 0,
+                recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
+                daily_used_percent: None,
                 quota_reset_windows: None,
                 quota_remaining_rank: None,
                 cooldown: None,
@@ -2489,6 +2492,7 @@ impl Provider for PolicySelectingProvider {
             excluded_accounts: attempt.excluded_accounts().clone(),
             busy_accounts: Default::default(),
             preferred_account: attempt.required_account().cloned(),
+            bound_session_account: None,
             preferred_account_overrides_weight: true,
             round_robin_cursor: 0,
             eligibility: AccountEligibilityPolicy::Enforce,
@@ -3071,8 +3075,14 @@ impl Provider for ChargedProvider {
         request: ProviderRequest,
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
-        self.policies.lock().unwrap().push(context.fast_mode());
         let candidate = request.candidate();
+        self.policies
+            .lock()
+            .unwrap()
+            .push(context.fast_mode_for_account(
+                &ProviderAccountId::new("acct_start").unwrap(),
+                candidate.upstream_model().unwrap().as_str(),
+            ));
         let metadata = ProviderCallMetadata::new(
             candidate.provider().clone(),
             candidate.upstream_model().unwrap().clone(),
@@ -3513,8 +3523,10 @@ fn account_probe_should_not_write_to_the_persistent_execution_store() {
 #[test]
 fn probe_failures_should_be_observable_without_a_model_request_row() {
     let store = Arc::new(TrackingExecutionStore::default());
-    let providers = ProviderRegistry::new([Arc::new(FailingProvider) as Arc<dyn Provider>])
-        .expect("provider registry");
+    let providers = ProviderRegistry::new([
+        Arc::new(FailingProvider { include_body: true }) as Arc<dyn Provider>
+    ])
+    .expect("provider registry");
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(probe_snapshot()),
         store.clone(),
@@ -3551,7 +3563,9 @@ fn probe_failures_should_be_observable_without_a_model_request_row() {
     );
     assert_eq!(
         upstream.body(),
-        &Bytes::from_static(br#"{"error":{"message":"source upstream failure"}}"#),
+        Some(&Bytes::from_static(
+            br#"{"error":{"message":"source upstream failure"}}"#
+        )),
     );
     assert!(!format!("{error:?}").contains("source upstream failure"));
     assert!(!store.touched.load(Ordering::SeqCst));
@@ -3691,8 +3705,10 @@ fn probe_observation_store_failure_preserves_the_provider_error() {
         fail_probe_observation: AtomicBool::new(true),
         ..TrackingExecutionStore::default()
     });
-    let providers = ProviderRegistry::new([Arc::new(FailingProvider) as Arc<dyn Provider>])
-        .expect("provider registry");
+    let providers = ProviderRegistry::new([Arc::new(FailingProvider {
+        include_body: false,
+    }) as Arc<dyn Provider>])
+    .expect("provider registry");
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(probe_snapshot()),
         store.clone(),
@@ -3719,9 +3735,15 @@ fn probe_observation_store_failure_preserves_the_provider_error() {
     assert_eq!(error.kind(), GatewayErrorKind::UpstreamUnavailable);
     assert!(!store.touched.load(Ordering::SeqCst));
     assert!(store.probe_failures().is_empty());
+    let upstream = error.upstream_response().unwrap();
+    assert_eq!(upstream.status(), 403);
+    assert!(upstream.body().is_none());
+    assert!(upstream.content_type().is_none());
 }
 
-struct FailingProvider;
+struct FailingProvider {
+    include_body: bool,
+}
 
 #[derive(Clone, Copy)]
 enum CatalogProvider {
@@ -4059,6 +4081,13 @@ impl Provider for FailingProvider {
         _request: ProviderRequest,
         _context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
+        if !self.include_body {
+            return Err(ProviderError::new(
+                ProviderErrorKind::PermissionDenied,
+                UpstreamSendState::Sent,
+            )
+            .with_status(403));
+        }
         Err(
             ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
                 .with_client_visible_upstream_response(ClientVisibleUpstreamResponse::new(
@@ -4779,7 +4808,7 @@ fn start_snapshot_with_image_policy(
                 account_scope(&provider, "acct_start")
                     .as_ref()
                     .clone()
-                    .with_fast_mode(fast_mode)
+                    .with_fast_mode_override(Some(fast_mode))
                     .with_image_generation(allow_image_generation),
             ),
             enabled,
@@ -5514,7 +5543,7 @@ fn entry_settings_freeze_authentication_and_rebase_only_explicit_overrides() {
                 .execution_values()
                 .unwrap()
                 .fast_mode,
-            FastMode::Disabled
+            Some(FastMode::Disabled)
         );
         assert_eq!(
             prepared
@@ -5637,7 +5666,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
                     account_scope(&provider, "acct_start")
                         .as_ref()
                         .clone()
-                        .with_fast_mode(FastMode::Disabled)
+                        .with_fast_mode_override(Some(FastMode::Disabled))
                         .with_request_profiles(profiles(name)),
                 ),
                 true,
@@ -5676,7 +5705,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
         let configuration = RequestSettings::new(snapshots.acquire().unwrap())
             .with_execution(parent.client().policy(), previous.timeout_ms);
         let mut values = previous.clone();
-        values.fast_mode = FastMode::Default;
+        values.fast_mode = Some(FastMode::Default);
         values.client_limits = RateLimits::unlimited();
         values.timeout_ms = Some(90_000);
         let mut runtime = serde_json::to_value(&values.runtime).unwrap();
@@ -5710,7 +5739,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
                 Some(actual.clone())
             );
             assert_eq!(actual.client_limits.max_concurrency, expected_limit);
-            assert_eq!(actual.fast_mode, expected_fast);
+            assert_eq!(actual.fast_mode, Some(expected_fast));
             assert_eq!(actual.timeout_ms, expected_timeout);
             let facts = serde_json::to_value(actual.runtime).unwrap();
             assert_eq!(facts["request_profiles"]["openai"]["identity"], profile);

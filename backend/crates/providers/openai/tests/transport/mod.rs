@@ -162,6 +162,7 @@ pub(crate) fn request_context<'a>(
         parent_thread_id: None,
         cookie_header: None,
         installation_id: None,
+        client_api_key_id: None,
         session_id: None,
         thread_id: None,
         client_request_id: None,
@@ -282,7 +283,7 @@ async fn collect_backend_response(
     }
     if let Some(updates) = rate_limit_updates {
         for update in updates.lock().await.iter() {
-            rate_limit_headers.extend(rate_limits_to_header_pairs(update));
+            rate_limit_headers.extend(rate_limits_to_header_pairs(&update.rate_limits));
         }
     }
     if let Some(update) = response_metadata_updates {

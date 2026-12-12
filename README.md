@@ -12,7 +12,7 @@
 [![GHCR](https://img.shields.io/badge/GHCR-codex--proxy--rs-2496ED?logo=docker&logoColor=white&style=flat-square)](https://github.com/zyycn/codex-proxy-rs/pkgs/container/codex-proxy-rs)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 
-[快速预览](#快速预览) · [快速开始](#快速开始) · [文档](#文档) · [社区](#社区) · [贡献者](#贡献者) · [Star History](#star-history) · [支持项目](#支持项目) · [许可证](#许可证)
+[快速预览](#快速预览) · [快速开始](#快速开始) · [文档](#文档) · [贡献者](#贡献者) · [Star History](#star-history) · [社区](#社区) · [支持项目](#支持项目) · [许可证](#许可证)
 
 </div>
 
@@ -21,7 +21,7 @@
 > 相对官方多了：账号「仅限 Codex 官方客户端」、按 Key 和模型设置 Fast、xAI 额度刷新，以及费用效率与速率估算。完整说明见 [FORK.md](FORK.md)。
 
 > [!NOTE]
-> 支持 OpenAI（Codex）、xAI（Grok）和 Google Antigravity 账号，以及兼容 OpenAI Responses 或 Anthropic Messages 的 API Key 服务，详见[账号接入](docs/api.md#账号能力导入与-oauth)
+> 支持 OpenAI（Codex）、xAI（Grok）和 Google Antigravity 账号。API Key 上游可使用 OpenAI Responses、Anthropic Messages 或 Google GenAI，支持的协议取决于所选平台。详见[账号接入](docs/api.md#账号能力导入与-oauth)
 
 ## 快速预览
 
@@ -54,12 +54,6 @@ curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/in
 | 参与协作 | [贡献、审查与验证](CONTRIBUTING.md) |
 | 本 fork | [相对官方的改动](FORK.md) |
 
-## 社区
-
-问题反馈与功能建议请使用 [GitHub Issues](https://github.com/zyycn/codex-proxy-rs/issues)，填写要求见 [贡献说明](CONTRIBUTING.md#提交-issue)
-
-感谢 [LINUX DO](https://linux.do) 社区提供开放、友善的技术交流平台
-
 ## 贡献者
 
 [<img src="https://contrib.rocks/image?repo=zyycn/codex-proxy-rs&amp;columns=10" alt="查看 GitHub 贡献者列表" width="480">](https://github.com/zyycn/codex-proxy-rs/graphs/contributors)
@@ -72,6 +66,18 @@ curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/in
     <img src="https://simrepo.dera.page/svg?repos=zyycn/codex-proxy-rs&amp;type=Date" alt="Codex Proxy RS 的 GitHub Star 增长趋势" width="560">
   </picture>
 </a>
+
+## 社区
+
+点击或扫码加入 Telegram 群 [小酒馆][telegram-group]
+
+[<img src="docs/community/telegram-qr.png" alt="扫码加入小酒馆 Telegram 群" width="138">][telegram-group]
+
+[telegram-group]: https://t.me/+9tk761zbNAMyNWY9
+
+问题反馈与功能建议请使用 [GitHub Issues](https://github.com/zyycn/codex-proxy-rs/issues)，填写要求见 [贡献说明](CONTRIBUTING.md#提交-issue)
+
+感谢 [LINUX DO](https://linux.do) 社区提供开放、友善的技术交流平台
 
 ## 支持项目
 
