@@ -2321,7 +2321,7 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 ### 创建与更新密钥
 
 创建字段为 `name`、可选 `label`、`groupIds`、`maxConcurrency`、`requestsPerMinute`、可选
-`dailyLimitUsd`、`weeklyLimitUsd`、`customKey`、`modelFastModes`、`resetFastModeOnQuotaReset`、`providerRequestProfileOverrides` 和 `peerSharing`。更新请求携带 `id`，不接受 `customKey`。
+`dailyLimitUsd`、`weeklyLimitUsd`、`customKey`、`modelFastModes`、`resetFastModeOnQuotaReset`、`providerRequestProfileOverrides`、`peerSharing` 和 `validity`。更新请求携带 `id`，不接受 `customKey`。
 `groupIds` 必须显式提交：空数组派生 `routingScope: "all"`，非空数组派生
 `routingScope: "groups"`。列表项返回分组引用 `groups`，以及从当前有效账号池派生、仅供展示的 `providerKinds`
 
@@ -2329,7 +2329,7 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 这两个响应包含完整明文 Key，调用方须安全保存。单个 Key 的更新、启用、禁用和删除返回 `{ id }`，完整配置通过列表查询读取
 
 `modelFastModes` 是按 Provider ID、实际上游模型 ID 两层精确索引的 Fast 设置，列表返回同名对象，例如
-`{"openai":{"gpt-5.5":"enabled","gpt-5.4":"disabled"}}`。取值为 `enabled`、`disabled` 或 `default`，
+`{"openai":{"gpt-5.5":"enabled","gpt-5.4":"disabled"}}`。取值为 `enabled`、`ultrafast`、`disabled` 或 `default`，
 `default` 与未配置均表示继承分组策略，保存时不保留该项；显式开启或关闭覆盖分组设置。
 创建时省略默认为 `{}`，更新时省略或 `null` 保留现值，提交对象则整体替换，`{}` 清除全部模型覆盖。
 最多保存 256 项，模型 ID 为不含通配符、控制字符及首尾空白的精确文本，最多 256 字节。
@@ -2340,7 +2340,7 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 `GET /api/admin/client-keys/fast-models` 返回 `[{ provider, model, label, supportsPriority }]`，仅包含当前发布目录中的
 OpenAI 实际上游模型。`supportsPriority=false` 表示目录没有声明 Fast 能力，开启策略不会自动升为 `priority`；已保存但暂未出现在目录中的规则仍保留
 
-`resetFastModeOnQuotaReset` 默认 `false`，更新省略或 `null` 保留原设置。启用时使用 Key 范围内当前可用 OpenAI 账号的有效周/月额度观测，持久化最早未来重置时间与确认基线；缺少有效重置时间或没有单独启用的 Fast 模型时拒绝开启。只消费已有本地额度缓存，不为推理请求额外访问上游。到期或新额度观测确认提前重置时，一次性清除 `enabled` 模型规则，保留 `disabled`，未配置模型继续继承分组，分组开启时仍可能使用 Fast。
+`resetFastModeOnQuotaReset` 默认 `false`，更新省略或 `null` 保留原设置。启用时使用 Key 范围内当前可用 OpenAI 账号的有效周/月额度观测，持久化最早未来重置时间与确认基线；缺少有效重置时间或没有单独启用的 Fast 模型时拒绝开启。只消费已有本地额度缓存，不为推理请求额外访问上游。到期或新额度观测确认提前重置时，一次性清除 `enabled` 和 `ultrafast` 模型规则，保留 `disabled`，未配置模型继续继承分组，分组开启时仍可能使用 Fast。
 
 提前重置确认要求同账号、同凭证版本、同周/月窗口的严格更新观测，重置边界推进同时伴随实际下降到低用量，或同边界连续两次确认用量从正值归零。单次用量波动、短期限流与单独的重置卡成功状态不触发；上游强制重置和主动重置卡在现有额度刷新取得这些新证据后识别。凭证刷新只重建该账号基线。账号离开当前 Key 范围后，其观测不再触发提前恢复。
 

@@ -14,7 +14,6 @@ export type AccountErrorReason
 export interface AccountQuotaWindow {
   estimatedQuotaUsd: number | null
   estimatedQuotaUsdDisplay: string
-  resetAt: string | null
   accountWide: boolean
   sourceAccountId?: string | null
   amount?: { usedDisplay: string, remainingDisplay: string, totalDisplay: string } | null
