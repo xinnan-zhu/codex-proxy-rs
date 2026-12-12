@@ -375,8 +375,11 @@ impl FrozenAccountScope {
 
     /// 每个新调用冻结一次，到期后重试继续复用同一结果
     #[must_use]
-    pub fn freeze_model_fast_modes(&self, now: std::time::SystemTime) -> Self {
-        let mut frozen = self.clone();
+    pub fn freeze_model_fast_modes(self: &Arc<Self>, now: std::time::SystemTime) -> Arc<Self> {
+        if self.model_fast_reset_at.is_none() {
+            return Arc::clone(self);
+        }
+        let mut frozen = self.as_ref().clone();
         if frozen
             .model_fast_reset_at
             .is_some_and(|deadline| deadline <= now)
@@ -384,7 +387,7 @@ impl FrozenAccountScope {
             frozen.model_fast_modes = frozen.model_fast_modes.without_enabled();
         }
         frozen.model_fast_reset_at = None;
-        frozen
+        Arc::new(frozen)
     }
 
     #[must_use]

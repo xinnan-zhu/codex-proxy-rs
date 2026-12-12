@@ -1657,8 +1657,7 @@ impl RuntimeSnapshot {
         enforce_routing_policy: bool,
         direct_model: Option<&UpstreamModelId>,
     ) -> Result<RoutingPlan, RoutingError> {
-        let account_scope =
-            Arc::new(account_scope.freeze_model_fast_modes(std::time::SystemTime::now()));
+        let account_scope = account_scope.freeze_model_fast_modes(std::time::SystemTime::now());
         let requirements = operation.capability_requirements();
         let mut candidates = Vec::new();
 
@@ -2168,8 +2167,7 @@ impl RuntimeSnapshot {
         account_scope: Arc<FrozenAccountScope>,
         context: &RoutingContext,
     ) -> Result<RoutingPlan, RoutingError> {
-        let account_scope =
-            Arc::new(account_scope.freeze_model_fast_modes(std::time::SystemTime::now()));
+        let account_scope = account_scope.freeze_model_fast_modes(std::time::SystemTime::now());
         let available = !account_scope.provider_kinds().is_empty()
             && account_scope.provider_kinds().contains(provider)
             && self.providers.contains(provider)

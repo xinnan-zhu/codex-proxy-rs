@@ -69,14 +69,20 @@ fn automatic_restore_preserves_disabled_and_frozen_attempt_policy() {
             .unwrap();
     let provider = ProviderKind::new("openai").unwrap();
     let deadline = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
-    let scope = FrozenAccountScope::new(
-        Arc::new(RuntimeAccountDirectory::new(BTreeMap::new())),
-        ClientRoutingScope::AllAccounts,
-    )
-    .with_model_fast_modes(rules.clone())
-    .with_model_fast_reset_at(Some(deadline));
+    let scope = Arc::new(
+        FrozenAccountScope::new(
+            Arc::new(RuntimeAccountDirectory::new(BTreeMap::new())),
+            ClientRoutingScope::AllAccounts,
+        )
+        .with_model_fast_modes(rules.clone())
+        .with_model_fast_reset_at(Some(deadline)),
+    );
     let prior = scope.freeze_model_fast_modes(deadline - Duration::from_secs(1));
     let after = scope.freeze_model_fast_modes(deadline);
+    assert!(Arc::ptr_eq(
+        &prior,
+        &prior.freeze_model_fast_modes(deadline + Duration::from_secs(1))
+    ));
     assert_eq!(
         prior
             .model_fast_modes()
